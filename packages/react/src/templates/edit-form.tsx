@@ -47,6 +47,7 @@ import {
   resolveFieldComponent,
 } from '../registry.js';
 import type { AdminCollection, AdminDocument, AdminField, AdminPermission } from '../types.js';
+import { blocksAtPath, pathSegments } from './blocks-path.js';
 
 /** `false` means the write failed: the form keeps its changes marked as unsaved. */
 type WriteResult = boolean | undefined | Promise<boolean | undefined>;
@@ -350,11 +351,24 @@ export function EditForm({
     setSelected({ field, index: at });
   };
 
-  /** `layout[2].heading` -> { field: 'layout', index: 2 }; a root field clears the selection. */
+  /**
+   * `layout[2].heading` -> { field: 'layout', index: 2 }.
+   *
+   * The **deepest** index wins: `layout[0].itens[1].texto` selects the block inside the
+   * hero, not the hero. Otherwise a canvas click on a nested block would open its parent.
+   * A path with no index is a root field: it clears the selection.
+   */
   const selectFromPath = (path: string) => {
-    // Non-greedy: `layout[1].items[0].title` belongs to block 1, not to `layout[1].items` row 0.
-    const match = /^(.*?)\[(\d+)\]/.exec(path);
-    setSelected(match ? { field: match[1] as string, index: Number(match[2]) } : null);
+    // Deepest first: `layout[0].itens[3].numeros[0].valor` selects the `numeros`
+    // block, because `...itens[3]` is the block that owns that array.
+    const candidates = [...path.matchAll(/\[(\d+)\]/g)]
+      .map((match) => ({ field: path.slice(0, match.index), index: Number(match[1]) }))
+      .reverse();
+
+    const found = candidates.find((candidate) =>
+      blocksAtPath(valuesRef.current, collection.fields, candidate.field),
+    );
+    setSelected(found ?? null);
   };
 
   const visibleFields = collection.fields.filter((field) => !field.hidden);
@@ -626,12 +640,13 @@ export function EditForm({
         ) : view === 'visual' && blocksField && previewUrl ? (
           <VisualEditor
             blocksField={blocksField}
+            fields={collection.fields}
             values={values}
             previewUrl={previewUrl}
             selected={selected}
             onSelect={setSelected}
             onSelectIndex={(index) => setSelected({ field: blocksField.name, index })}
-            onSetBlock={(index, row) => setValue(`${blocksField.name}[${index}]`, row)}
+            onSetBlock={(field, index, row) => setValue(`${field}[${index}]`, row)}
             onInsert={insertBlock}
             onDelete={deleteBlock}
             onDuplicate={duplicateBlock}
@@ -809,12 +824,14 @@ const CSS_ESCAPE: ((value: string) => string) | undefined =
 
 type VisualEditorProps = {
   blocksField: AdminField;
+  /** The collection's fields: how the resolver finds blocks fields nested in a block. */
+  fields: readonly AdminField[];
   values: AdminDocument;
   previewUrl: string;
   selected: { field: string; index: number } | null;
   onSelect: (selection: { field: string; index: number } | null) => void;
   onSelectIndex: (index: number) => void;
-  onSetBlock: (index: number, row: Record<string, unknown>) => void;
+  onSetBlock: (field: string, index: number, row: Record<string, unknown>) => void;
   onInsert: (field: string, type: string, index: number) => void;
   onDelete: (field: string, index: number) => void;
   onDuplicate: (field: string, index: number) => void;
@@ -902,6 +919,7 @@ function OutlineRow({
  */
 function VisualEditor({
   blocksField,
+  fields,
   values,
   previewUrl,
   selected,
@@ -920,14 +938,30 @@ function VisualEditor({
   const t = useMessages();
   const [device, setDevice] = useState<(typeof DEVICES)[number]['key']>('desktop');
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
-  const rows = Array.isArray(values[blocksField.name])
+  // The outline always lists the top level (`layout`); the inspector may be on a block
+  // nested inside one, which the canvas selects by path.
+  const topRows = Array.isArray(values[blocksField.name])
     ? (values[blocksField.name] as Record<string, unknown>[])
     : [];
-  const definitions = blocksField.blocks ?? [];
-  const current = selected && selected.field === blocksField.name ? selected : null;
+  const topDefinitions = blocksField.blocks ?? [];
+  const target = selected ? blocksAtPath(values, fields, selected.field) : null;
+  const current = target && selected ? selected : null;
+  const rows = target?.rows ?? [];
+  // Nothing selected: the palette offers the page's own block types.
+  const definitions = target?.field.blocks ?? topDefinitions;
   const row = current ? rows[current.index] : undefined;
   const definition = row ? definitions.find((item) => item.slug === row.type) : undefined;
-  const ids = rows.map((_, index) => `block-${index}`);
+  // The outline (and its drag ids) is the top level, whatever the inspector shows.
+  const ids = topRows.map((_, index) => `block-${index}`);
+  // Where "Add a block" writes: into the block being edited, else the page's own layout.
+  const container = current?.field ?? blocksField.name;
+  const containerRows = current ? rows : topRows;
+  /** Which top-level row holds the selection — a nested block keeps its section lit. */
+  const ancestorIndex = selected
+    ? selected.field === blocksField.name
+      ? selected.index
+      : Number(/^[^[]+\[(\d+)\]/.exec(selected.field)?.[1] ?? Number.NaN)
+    : Number.NaN;
 
   const onOutlineDrop = (event: DragEndEvent) => {
     const { active, over } = event;
@@ -939,12 +973,12 @@ function VisualEditor({
     <div className="visual">
       <aside className="visual__palette" aria-label={t.blocks}>
         <h2 className="visual__title">{t.onThisPage}</h2>
-        {rows.length === 0 ? <p className="visual__hint">{t.emptyPage}</p> : null}
+        {topRows.length === 0 ? <p className="visual__hint">{t.emptyPage}</p> : null}
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onOutlineDrop}>
           <SortableContext items={ids} strategy={verticalListSortingStrategy}>
             <div className="block-outline">
-              {rows.map((item, index) => {
-                const known = definitions.find((block) => block.slug === item.type);
+              {topRows.map((item, index) => {
+                const known = topDefinitions.find((block) => block.slug === item.type);
                 return (
                   <OutlineRow
                     key={ids[index]}
@@ -952,7 +986,7 @@ function VisualEditor({
                     index={index}
                     label={known ? blockTitle(known) : String(item.type ?? '—')}
                     summary={rowSummary(item, known?.fields ?? [])}
-                    active={current?.index === index}
+                    active={ancestorIndex === index}
                     onSelect={() => onSelectIndex(index)}
                   />
                 );
@@ -973,11 +1007,11 @@ function VisualEditor({
               onDragStart={(event) => {
                 event.dataTransfer.setData(
                   PREVIEW_BLOCK_MIME,
-                  JSON.stringify({ field: blocksField.name, blockType: item.slug }),
+                  JSON.stringify({ field: container, blockType: item.slug }),
                 );
                 event.dataTransfer.effectAllowed = 'copy';
               }}
-              onClick={() => onInsert(blocksField.name, item.slug, rows.length)}
+              onClick={() => onInsert(container, item.slug, containerRows.length)}
             >
               <Plus aria-hidden />
               {blockTitle(item)}
@@ -1081,7 +1115,7 @@ function VisualEditor({
                 fields={definition.fields}
                 row={row}
                 prefix={`${current.field}[${current.index}]`}
-                onChange={(next) => onSetBlock(current.index, next)}
+                onChange={(next) => onSetBlock(current.field, current.index, next)}
               />
             ) : (
               <p className="visual__hint">{t.pickBlockType}</p>
@@ -1247,19 +1281,6 @@ function FieldRenderer({
       siblings={siblings}
     />
   );
-}
-
-/**
- * `layout[1].linhas[0].texto` -> `['layout', '1', 'linhas', '0', 'texto']`.
- *
- * Array indices are just segments, so the same walk works for root fields, rows and blocks nested
- * inside blocks — which is what makes dragging inside a block possible.
- */
-function pathSegments(path: string): string[] {
-  return path
-    .replace(/\[(\d+)\]/g, '.$1')
-    .split('.')
-    .filter(Boolean);
 }
 
 function getByPath(target: Record<string, unknown>, path: string): unknown {
