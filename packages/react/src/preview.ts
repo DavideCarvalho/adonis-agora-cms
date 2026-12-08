@@ -374,13 +374,38 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
     if (!handle || !active) return;
 
     event.preventDefault();
-    drag = { node: active, ref: parse(active), target: null };
-    active.setAttribute('data-cms-dragging', '1');
+    var ref = parse(active);
+    if (!ref) return;
+
+    // A React page owns its nodes: the swap has to travel through the admin, which
+    // re-renders the page. A static page can be reshuffled here, in the iframe.
+    drag = { node: active, ref: ref, target: null, live: selfRendering(active) };
+    if (!drag.live) active.setAttribute('data-cms-dragging', '1');
     handle.setPointerCapture(event.pointerId);
   });
 
-  document.addEventListener('pointermove', function (event) {
+    document.addEventListener('pointermove', function (event) {
     if (!drag) return;
+
+    if (drag.live) {
+      // Swaps while dragging: count how many siblings ended above the pointer and ask
+      // the admin for that index. It reorders the document and re-renders the page.
+      var irmaos = blocksOf(drag.ref.field);
+      var de = drag.ref.index;
+      var para = 0;
+
+      irmaos.forEach(function (node, index) {
+        if (index === de) return;
+        var caixa = node.getBoundingClientRect();
+        if (event.clientY > caixa.top + caixa.height / 2) para += 1;
+      });
+
+      if (para !== de) {
+        post(MOVE_BLOCK, { field: drag.ref.field, from: de, to: para });
+        drag.ref = { field: drag.ref.field, index: para, path: drag.ref.field + '[' + para + ']' };
+      }
+      return;
+    }
 
     // The nearest sibling, not the one under the pointer: gaps and neighbours must not lose the drop.
     var nearest = null;
@@ -404,6 +429,15 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
 
   document.addEventListener('pointerup', function () {
     if (!drag) return;
+
+    if (drag.live) {
+      // The moves were already sent while dragging.
+      drag = null;
+      document.querySelectorAll('[' + BLOCK + '][data-cms-drop]').forEach(function (node) {
+        node.removeAttribute('data-cms-drop');
+      });
+      return;
+    }
 
     var node = drag.node;
     var ref = drag.ref;

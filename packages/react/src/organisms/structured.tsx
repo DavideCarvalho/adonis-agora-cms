@@ -287,6 +287,9 @@ function useRowIds(count: number) {
   return [ids, setIds] as const;
 }
 
+/** Kept after the drop: without it the card snaps into place instead of sliding. */
+const SORT_TRANSITION = { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
+
 function SortableRow({
   id,
   label,
@@ -306,7 +309,7 @@ function SortableRow({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id });
+  } = useSortable({ id, transition: SORT_TRANSITION });
 
   return (
     <div

@@ -856,6 +856,9 @@ function rowSummary(row: Record<string, unknown>, fields: readonly AdminField[])
   return '';
 }
 
+/** Kept after the drop: without it the row snaps into place instead of sliding. */
+const SORT_TRANSITION = { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
+
 function OutlineRow({
   id,
   index,
@@ -879,7 +882,7 @@ function OutlineRow({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id });
+  } = useSortable({ id, transition: SORT_TRANSITION });
 
   return (
     <div
