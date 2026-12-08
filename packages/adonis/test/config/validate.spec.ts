@@ -194,3 +194,92 @@ describe('mistakes a new config makes', () => {
     ]);
   });
 });
+
+describe('validateConfig — files storage', () => {
+  const posts = (fieldsList: Parameters<typeof collection>[1]['fields']) =>
+    collection('posts', { fields: fieldsList });
+
+  test('accepts a collection with a markdown body', () => {
+    const config = defineConfig({
+      storage: 'files',
+      collections: [
+        collection('posts', {
+          fields: [fields.text('title'), fields.markdown('body')],
+        }),
+      ],
+    });
+
+    expect(validateConfig(config)).toEqual([]);
+  });
+
+  test('refuses a password field: the hash would be committed forever', () => {
+    const config = defineConfig({
+      storage: 'files',
+      collections: [collection('users', { fields: [fields.password('secret')] })],
+    });
+
+    const errors = validateConfig(config);
+    expect(errors.map((error) => error.path)).toEqual(['collections.users.secret']);
+    expect(errors[0]?.message).toMatch(/committed to git/i);
+  });
+
+  test('refuses row tenancy: there is no tenant column in a file', () => {
+    const config = defineConfig({
+      storage: 'files',
+      tenancy: { strategy: 'row' },
+      collections: [posts([fields.text('title')])],
+    });
+
+    expect(validateConfig(config).map((error) => error.path)).toEqual(['tenancy']);
+  });
+
+  test('refuses a body field that does not exist or cannot hold Markdown', () => {
+    const missing = defineConfig({
+      storage: 'files',
+      files: { bodyField: 'content' },
+      collections: [posts([fields.text('title')])],
+    });
+    expect(validateConfig(missing).map((error) => error.message)).toEqual([
+      expect.stringContaining('not a field of this collection'),
+    ]);
+
+    const wrongType = defineConfig({
+      storage: 'files',
+      collections: [
+        collection('posts', {
+          fields: [fields.text('title')],
+          storage: { bodyField: 'title' },
+        }),
+      ],
+    });
+    expect(validateConfig(wrongType).map((error) => error.message)).toEqual([
+      expect.stringContaining('needs a markdown, textarea or code field'),
+    ]);
+  });
+
+  test('keeps the content root inside the app', () => {
+    const absolute = defineConfig({
+      storage: 'files',
+      files: { root: '/etc/content' },
+      collections: [posts([fields.text('title')])],
+    });
+    expect(validateConfig(absolute).map((error) => error.path)).toEqual(['files.root']);
+
+    const escaping = defineConfig({
+      storage: 'files',
+      files: { root: '../content' },
+      collections: [posts([fields.text('title')])],
+    });
+    expect(validateConfig(escaping).map((error) => error.message)).toEqual([
+      expect.stringContaining('no ".."'),
+    ]);
+  });
+
+  test('rejects an unknown storage', () => {
+    const config = defineConfig({
+      storage: 's3' as never,
+      collections: [posts([fields.text('title')])],
+    });
+    expect(validateConfig(config).map((error) => error.path)).toEqual(['storage']);
+  });
+});

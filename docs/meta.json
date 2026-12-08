@@ -13,6 +13,7 @@
     "versions",
     "i18n",
     "schema",
+    "files",
     "admin",
     "cli",
     "mcp",

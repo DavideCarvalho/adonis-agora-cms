@@ -19,6 +19,7 @@ import type {
   GroupField,
   JoinField,
   JsonField,
+  MarkdownField,
   NumberField,
   PasswordField,
   RadioField,
@@ -141,6 +142,13 @@ export function richText<
   return build('richText', name, options);
 }
 
+export function markdown<
+  const N extends string,
+  const O extends Without<MarkdownField, 'type' | 'name'> = typeof EMPTY,
+>(name: N, options?: O): Builder<'markdown', N, O> {
+  return build('markdown', name, options);
+}
+
 export function relation<
   const N extends string,
   const O extends Without<RelationField, 'type' | 'name'>,
@@ -229,6 +237,7 @@ export const fields = {
   code,
   slug,
   richText,
+  markdown,
   relation,
   upload,
   array,

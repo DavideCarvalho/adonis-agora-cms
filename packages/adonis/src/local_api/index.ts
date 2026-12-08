@@ -1,24 +1,18 @@
+import { resolve } from 'node:path';
 import type { CmsConfig } from '../config/types.js';
-import { resolveLocalization } from '../config/types.js';
+import { resolveLocalization, resolveStorage } from '../config/types.js';
 import { detectEngine } from '../db/sync.js';
 import type { CmsKnex } from '../db/types.js';
+import { CmsConfigError, CmsSchemaError } from '../errors.js';
 import type { CmsEventBus } from '../integrations/durable.js';
 import type { MediaAdapter } from '../integrations/media.js';
 import type { CmsObservation } from '../integrations/telescope.js';
-import {
-  checkDocumentPassword,
-  createDocument,
-  deleteDocument,
-  type FindQuery,
-  findDocumentByID,
-  findDocuments,
-  type OperationOptions,
-  restoreDocument,
-  updateDocument,
-} from '../repository/crud.js';
+import type { FindQuery, OperationOptions } from '../repository/crud.js';
 import type { RepoContext } from '../repository/document.js';
 import { compileSchema } from '../schema/compile.js';
 import type { Engine, SchemaSpec } from '../schema/types.js';
+import { createStore } from '../storage/index.js';
+import type { CmsStore, StorageScope, StoreEnv } from '../storage/types.js';
 import type {
   CmsCreateInput,
   CmsDocument,
@@ -26,32 +20,20 @@ import type {
   CollectionSlug,
   GlobalSlug,
 } from '../types/document.js';
-import {
-  type DocumentLock,
-  discardDraft,
-  lockDocument,
-  publishDocument,
-  type ReadVersionOptions,
-  readVersion,
-  readVersions,
-  restoreVersion,
-  unlockDocument,
-  unpublishDocument,
-} from '../versions/actions.js';
-import {
-  cancelSchedule,
-  type DocumentSchedule,
-  readSchedule,
-  runDueSchedules,
-  scheduleDocument,
-} from '../versions/schedule.js';
+import type { DocumentLock, ReadVersionOptions } from '../versions/actions.js';
+import type { DocumentSchedule } from '../versions/schedule.js';
 import type { VersionRecord } from '../versions/store.js';
 
 export type CreateCmsOptions = {
   config: CmsConfig;
-  /** Knex instance (usually `db.connection().getWriteClient()`). */
-  client: CmsKnex;
+  /**
+   * Knex instance (usually `db.connection().getWriteClient()`). Required by the `db` store and
+   * unused by `files`, which needs no database at all.
+   */
+  client?: CmsKnex;
   engine?: Engine;
+  /** Absolute content root for the `files` store. Defaults to `<cwd>/<files.root>`. */
+  root?: string;
   user?: unknown;
   tenant?: string | null;
   req?: unknown;
@@ -147,7 +129,10 @@ export type Cms<C extends CmsConfig = CmsConfig> = {
   as(user: unknown): Cms<C>;
   /** Recompiles the config (dev tooling / `cms.refresh()`). */
   refresh(): Promise<SchemaSpec>;
-  /** Internal repository context, for token management and ops tooling. */
+  /**
+   * Internal repository context, for token management and ops tooling. The `files` store has no
+   * database, so this throws there: api tokens and the built-in login live in tables.
+   */
   repoContext(): RepoContext;
   /** Post-commit events: `cms.events?.on(listener)`. Set when the host wires a bus. */
   readonly events: CmsEventBus | undefined;
@@ -155,41 +140,56 @@ export type Cms<C extends CmsConfig = CmsConfig> = {
   runDueSchedules(now?: Date): Promise<number>;
 };
 
-type Overrides = Partial<
-  Pick<CreateCmsOptions, 'client' | 'engine' | 'tenant' | 'user' | 'req' | 'locale'>
->;
+type Overrides = Partial<Pick<CreateCmsOptions, 'tenant' | 'user' | 'req' | 'locale'>>;
 
 /**
  * Local API — the server-side entry point.
  *
  * No HTTP: hooks, access and tenancy run exactly as they do over REST, so a script, a job or a
  * server component all get the same rules.
+ *
+ * The store comes from `storage`: `db` (default, Lucid) compiles the schema to tables, `files`
+ * keeps one Markdown file per document in the repository. Nothing above this function knows
+ * which one it got, so access rules, hooks, REST and the panel behave identically.
  */
 export function createCms<C extends CmsConfig>(options: CreateCmsOptions): Cms<C> {
-  const engine = options.engine ?? detectEngine(options.client);
+  const storage = resolveStorage(options.config);
+  if (storage.kind === 'db' && !options.client) {
+    throw new CmsConfigError(
+      'storage',
+      'storage "db" needs a Lucid connection; pass `client`, or set `storage: \'files\'` to keep content as Markdown files',
+    );
+  }
+
+  const engine = options.engine ?? (options.client ? detectEngine(options.client) : 'pg');
   const localization = resolveLocalization(options.config);
   const defaultLocale = options.locale ?? localization.defaultLocale;
 
   let spec = compileSchema(options.config, { engine });
 
-  function context(overrides: Overrides = {}): RepoContext {
-    return {
-      spec,
-      config: options.config,
-      client: overrides.client ?? options.client,
-      engine: overrides.engine ?? engine,
+  const env: StoreEnv = {
+    config: options.config,
+    getSpec: () => spec,
+    engine,
+    client: options.client ?? null,
+    storage,
+    // A relative `files.root` is relative to the app, like every other Adonis path.
+    root: options.root ?? (storage.kind === 'files' ? resolve(storage.root) : null),
+    media: options.media,
+    observer: options.observer,
+    events: options.events,
+  };
+
+  const makeStore = createStore(env);
+
+  function instance(overrides: Overrides = {}): Cms<C> {
+    const scope: StorageScope = {
       tenant: overrides.tenant !== undefined ? overrides.tenant : (options.tenant ?? null),
       user: overrides.user !== undefined ? overrides.user : options.user,
       req: overrides.req ?? options.req ?? null,
       locale: overrides.locale ?? defaultLocale,
-      media: options.media,
-      observer: options.observer,
-      events: options.events,
     };
-  }
-
-  function instance(overrides: Overrides = {}): Cms<C> {
-    const ctx = context(overrides);
+    const store: CmsStore = makeStore(scope);
 
     return {
       get spec() {
@@ -197,22 +197,21 @@ export function createCms<C extends CmsConfig>(options: CreateCmsOptions): Cms<C
       },
 
       get config() {
-        return ctx.config as C;
+        return options.config as C;
       },
 
       get user() {
-        return ctx.user;
+        return scope.user;
       },
 
       get tenant() {
-        return ctx.tenant;
+        return scope.tenant;
       },
 
       collection<S extends string>(slug: S): CmsCollectionApi<C, S> {
         return {
           async create(data, operation) {
-            return (await createDocument(
-              ctx,
+            return (await store.create(
               slug,
               data as Record<string, unknown>,
               operation,
@@ -220,22 +219,21 @@ export function createCms<C extends CmsConfig>(options: CreateCmsOptions): Cms<C
           },
 
           async find(query, operation) {
-            const result = await findDocuments(ctx, slug, query, operation);
+            const result = await store.find(slug, query, operation);
             return result as unknown as Awaited<ReturnType<CmsCollectionApi<C, S>['find']>>;
           },
 
           async findOne(query, operation) {
-            const result = await findDocuments(ctx, slug, { ...query, limit: 1 }, operation);
+            const result = await store.find(slug, { ...query, limit: 1 }, operation);
             return (result.docs[0] as CmsDocument<C, S> | undefined) ?? null;
           },
 
           async findByID(id, operation) {
-            return (await findDocumentByID(ctx, slug, id, operation)) as CmsDocument<C, S> | null;
+            return (await store.findByID(slug, id, operation)) as CmsDocument<C, S> | null;
           },
 
           async update(id, data, operation) {
-            return (await updateDocument(
-              ctx,
+            return (await store.update(
               slug,
               id,
               data as Record<string, unknown>,
@@ -244,64 +242,64 @@ export function createCms<C extends CmsConfig>(options: CreateCmsOptions): Cms<C
           },
 
           async delete(id, operation) {
-            await deleteDocument(ctx, slug, id, operation);
+            await store.delete(slug, id, operation);
           },
 
           async restore(id, operation) {
-            return (await restoreDocument(ctx, slug, id, operation)) as CmsDocument<C, S>;
+            return (await store.restore(slug, id, operation)) as CmsDocument<C, S>;
           },
 
           checkPassword(id, field, password) {
-            return checkDocumentPassword(ctx, slug, id, field, password);
+            return store.checkPassword(slug, id, field, password);
           },
 
           async count(query) {
-            const result = await findDocuments(ctx, slug, { ...query, limit: 1 });
+            const result = await store.find(slug, { ...query, limit: 1 });
             return result.totalDocs;
           },
 
           async publish(id, operation) {
-            return (await publishDocument(ctx, slug, id, operation)) as CmsDocument<C, S>;
+            return (await store.publish(slug, id, operation)) as CmsDocument<C, S>;
           },
 
           async unpublish(id, operation) {
-            return (await unpublishDocument(ctx, slug, id, operation)) as CmsDocument<C, S>;
+            return (await store.unpublish(slug, id, operation)) as CmsDocument<C, S>;
           },
 
-          async versions(id, options) {
-            return readVersions(ctx, slug, id, options);
+          async versions(id, versionsOptions) {
+            return store.versions(slug, id, versionsOptions);
           },
 
           async discardDraft(id, operation) {
-            return (await discardDraft(ctx, slug, id, operation)) as CmsDocument<C, S>;
+            return (await store.discardDraft(slug, id, operation)) as CmsDocument<C, S>;
           },
 
-          async version(id, version, options) {
-            return readVersion(ctx, slug, id, version, options);
+          async version(id, version, versionOptions) {
+            return store.version(slug, id, version, versionOptions);
           },
 
           async schedule(id, schedule, operation) {
-            return scheduleDocument(ctx, slug, id, schedule, operation);
+            return store.schedule(slug, id, schedule, operation);
           },
 
           async unschedule(id, operation) {
-            await cancelSchedule(ctx, slug, id, operation);
+            await store.unschedule(slug, id, operation);
           },
 
-          async scheduled(id, options) {
-            return readSchedule(ctx, slug, id, options);
+          async scheduled(id, scheduledOptions) {
+            return store.scheduled(slug, id, scheduledOptions);
           },
 
           async restoreVersion(id, version, operation) {
-            return (await restoreVersion(ctx, slug, id, version, operation)) as CmsDocument<C, S>;
+            return (await store.restoreVersion(slug, id, version, operation)) as CmsDocument<C, S>;
           },
 
-          async lock(id, ttlSeconds, options) {
-            return lockDocument(ctx, slug, id, ttlSeconds, options);
+          async lock(id, ttlSeconds, lockOptions) {
+            return store.lock(slug, id, ttlSeconds, lockOptions);
           },
 
-          async unlock(id, options) {
-            await unlockDocument(ctx, slug, id, options);
+          async unlock(id, unlockOptions) {
+            await store.unlock(slug, id, unlockOptions);
           },
         };
       },
@@ -309,17 +307,16 @@ export function createCms<C extends CmsConfig>(options: CreateCmsOptions): Cms<C
       global<S extends string>(slug: S): CmsGlobalApi<C, S> {
         return {
           async get(operation) {
-            const result = await findDocuments(ctx, slug, { limit: 1 }, operation);
+            const result = await store.find(slug, { limit: 1 }, operation);
             return (result.docs[0] as CmsDocument<C, S> | undefined) ?? null;
           },
 
           async update(data, operation) {
-            const existing = await findDocuments(ctx, slug, { limit: 1 }, { overrideAccess: true });
+            const existing = await store.find(slug, { limit: 1 }, { overrideAccess: true });
             const row = existing.docs[0];
 
             if (row) {
-              return (await updateDocument(
-                ctx,
+              return (await store.update(
                 slug,
                 String(row.id),
                 data as Record<string, unknown>,
@@ -327,8 +324,7 @@ export function createCms<C extends CmsConfig>(options: CreateCmsOptions): Cms<C
               )) as CmsDocument<C, S>;
             }
 
-            return (await createDocument(
-              ctx,
+            return (await store.create(
               slug,
               data as Record<string, unknown>,
               operation,
@@ -346,18 +342,36 @@ export function createCms<C extends CmsConfig>(options: CreateCmsOptions): Cms<C
       },
 
       async refresh() {
-        spec = compileSchema(ctx.config, { engine: ctx.engine });
+        spec = compileSchema(options.config, { engine });
         return spec;
       },
 
       runDueSchedules(now) {
-        return runDueSchedules(ctx, now);
+        return store.runDueSchedules(now);
       },
 
       events: options.events,
 
       repoContext() {
-        return ctx;
+        if (!options.client) {
+          throw new CmsSchemaError(
+            "the files store has no database: api tokens and the built-in login need `storage: 'db'`",
+          );
+        }
+
+        return {
+          spec,
+          config: options.config,
+          client: options.client,
+          engine,
+          tenant: scope.tenant,
+          user: scope.user,
+          req: scope.req,
+          locale: scope.locale,
+          media: options.media,
+          observer: options.observer,
+          events: options.events,
+        };
       },
     };
   }

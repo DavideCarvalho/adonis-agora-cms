@@ -5,7 +5,7 @@ import { resolveApiToken } from '../src/auth/api_tokens.js';
 import { detectAttemptStore } from '../src/auth/attempt_store.js';
 import { type BuiltinAuth, registerAuthRoutes } from '../src/auth/builtin.js';
 import type { CmsConfig, CmsUploadHandler, UploadsConfig } from '../src/config/types.js';
-import { resolveDbConfig, resolveTenancy } from '../src/config/types.js';
+import { resolveDbConfig, resolveStorage, resolveTenancy } from '../src/config/types.js';
 import { validateConfig } from '../src/config/validate.js';
 import { CMS_CONSOLE_BINDING, createCmsConsole } from '../src/console/cms_console.js';
 import { detectEngine, readSchemaState, syncCmsSchema } from '../src/db/sync.js';
@@ -79,8 +79,6 @@ export default class CmsProvider {
   async boot(): Promise<void> {
     const declared = this.app.config.get('cms') as CmsConfig | undefined;
     if (!declared) return;
-    // For telescope's Architecture page: the documents live in the default Lucid connection.
-    describeCmsDatabase(declared, this.app.config.get('database', undefined));
     const config = await buildAdapters(declared, this.app as never);
 
     const errors = validateConfig(config);
@@ -91,23 +89,35 @@ export default class CmsProvider {
       );
     }
 
-    if (
-      !(this.app.container as unknown as { hasBinding(name: string): boolean }).hasBinding(
-        'lucid.db',
-      )
-    ) {
+    const storage = resolveStorage(config);
+    const filesMode = storage.kind === 'files';
+
+    // For telescope's Architecture page: the documents live in the default Lucid connection.
+    if (!filesMode) describeCmsDatabase(declared, this.app.config.get('database', undefined));
+
+    const hasLucid = (
+      this.app.container as unknown as { hasBinding(name: string): boolean }
+    ).hasBinding('lucid.db');
+
+    if (!filesMode && !hasLucid) {
       throw new CmsConfigError('db', 'the CMS needs Lucid: run `node ace add @adonisjs/lucid`');
     }
-    const database = (await this.app.container.make('lucid.db')) as LucidDatabase;
-    const client = database.connection().getWriteClient() as CmsKnex;
-    const engine = detectEngine(client);
+
+    const client = filesMode
+      ? null
+      : (((await this.app.container.make('lucid.db')) as LucidDatabase)
+          .connection()
+          .getWriteClient() as CmsKnex);
+    const engine = client ? detectEngine(client) : 'pg';
     const spec = compileSchema(config, { engine });
     const events = createCmsEvents();
     const integrations = config.integrations as BuiltIntegrations | undefined;
     const cms = createCms({
       config,
-      client,
       engine,
+      ...(client ? { client } : {}),
+      // Content lives next to the app, in a directory that is part of the repository.
+      ...(filesMode ? { root: this.app.makePath(storage.root) } : {}),
       events,
       ...(typeof integrations?.media === 'object' ? { media: integrations.media } : {}),
       ...(integrations?.observer ? { observer: integrations.observer } : {}),
@@ -116,7 +126,7 @@ export default class CmsProvider {
       if (integrations?.jobs) listenQueuedWebhooks(events, config.webhooks, integrations.jobs);
       else listenWebhooks(events, config.webhooks);
     }
-    this.startScheduler(config, cms);
+    if (!filesMode) this.startScheduler(config, cms);
     for (const listener of config.listeners ?? []) {
       events.on(async (event) => {
         try {
@@ -153,7 +163,7 @@ export default class CmsProvider {
         }
       ).singleton(CMS_CONSOLE_BINDING, () => cmsConsole);
       const auth = config.integrations?.auth as BuiltinAuth | undefined;
-      if (auth?.builtin) {
+      if (auth?.builtin && !filesMode) {
         const attemptStore = await this.loginAttemptStore(auth);
         registerAuthRoutes(
           (await this.app.container.make('router')) as CmsRouter,
@@ -172,6 +182,8 @@ export default class CmsProvider {
       await this.registerUploadRoute(config, cms);
     }
 
+    // Past this point the provider is doing database work only.
+    if (!client) return;
     if (resolveDbConfig(config).schema !== 'managed') return;
 
     if (this.app.inProduction) {
@@ -220,7 +232,11 @@ export default class CmsProvider {
 
       const authorization = ctx.request.headers?.().authorization ?? '';
       const bearer = authorization.startsWith('Bearer ') ? authorization.slice(7) : null;
-      const principal = bearer ? await resolveApiToken(cms.repoContext(), bearer) : null;
+      // There are no api tokens without a database, so a files store has no bearer principal.
+      const principal =
+        bearer && resolveStorage(config).kind !== 'files'
+          ? await resolveApiToken(cms.repoContext(), bearer)
+          : null;
 
       if (principal && !principal.abilities.includes('write')) {
         write.json({ error: { code: 'CMS_FORBIDDEN', message: 'token is read-only' } });
