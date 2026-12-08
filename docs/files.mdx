@@ -99,6 +99,18 @@ collection('posts', {
 `files.bodyField` sets the default for every collection. The named field must be `markdown`,
 `textarea` or `code` — anything else is a config error at boot.
 
+## Querying
+
+`find()` takes the same `where`, `sort`, `limit` and `page` the `db` store does, with the same
+operators, applied in memory. Two details follow from that:
+
+- The operator names are the lower-case ones the Local API takes (`equals`, `icontains`,
+  `starts_with`); the camelCase forms are the REST wire aliases and are normalized before they get
+  here.
+- `icontains` is case-insensitive by definition. Plain `contains` compiles to SQL `like` on the
+  `db` store, whose casing is the engine's — so the `files` store matches case-sensitively, and a
+  test that depends on the casing of `contains` is depending on the engine, not on the CMS.
+
 ## Deleting and restoring
 
 `delete()` removes the file. A collection with `softDelete: true` moves it to `_trash/<collection>/`
