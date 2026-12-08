@@ -145,3 +145,15 @@ admin: {
   signOut: '/logout', // a POST action; or { href: '/logout' }; or false for none
 }
 ```
+
+## Shield and CSRF
+
+`@adonisjs/shield` refuses a state-changing request that carries only cookies, and the redirect it
+answers with is followed by a browser `fetch`: the save looks successful and writes nothing. The
+panel reads the app's `XSRF-TOKEN` cookie and sends it back verbatim in `x-xsrf-token`, the third
+place Shield looks for the token (beside the `_csrf` field and the `x-csrf-token` header). There is
+nothing to configure, and with CSRF disabled the header is simply ignored.
+
+It does need the cookie, so keep `csrf.enableXsrfCookie` (the default) on. With it off, the panel
+cannot satisfy Shield: keep `/api/cms` out of the CSRF and session middleware and authenticate the
+REST calls with an API token (`Authorization: Bearer`).

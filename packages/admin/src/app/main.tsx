@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import '../agora-kit/fonts';
 import './index.css';
 import { App } from './App.js';
+import { csrfHeaders } from './csrf.js';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
@@ -15,7 +16,9 @@ const configuredLocale = import.meta.env.VITE_CMS_LOCALE ?? navigator.language;
 const adminLocale = configuredLocale.toLowerCase().startsWith('pt') ? 'pt-BR' : 'en';
 document.documentElement.lang = adminLocale;
 
-const client = new AdminClient();
+// Shield's default CSRF config rejects writes that carry only cookies; echoing its own cookie
+// back is what makes saves land in an app with `@adonisjs/shield` installed.
+const client = new AdminClient({ headers: () => csrfHeaders() });
 
 // Drops on `upload` fields go through `POST /api/cms/uploads`; the app must configure
 // `cms.uploads.handler` for the endpoint to exist.
