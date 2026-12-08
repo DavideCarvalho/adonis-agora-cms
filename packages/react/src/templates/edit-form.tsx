@@ -858,6 +858,18 @@ function rowSummary(row: Record<string, unknown>, fields: readonly AdminField[])
     const editor = (value as { tiptap?: unknown } | null)?.tiptap;
     const texto = typeof editor === 'object' && editor ? textoDoDocumento(editor) : '';
     if (texto) return texto;
+
+    // Blocks inside blocks: the first child that has text speaks for the section.
+    if (field.type === 'blocks' && Array.isArray(value)) {
+      const resumo = value
+        .map((item) => {
+          const filho = item as Record<string, unknown> | null;
+          const definicao = field.blocks?.find((block) => block.slug === filho?.type);
+          return definicao ? rowSummary(filho ?? {}, definicao.fields) : '';
+        })
+        .find((item) => item);
+      if (resumo) return resumo;
+    }
   }
   return '';
 }
