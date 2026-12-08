@@ -285,6 +285,9 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
   document.body.appendChild(overlay);
 
   var active = null;
+  // The block the toolbar is pinned to: clicking a block keeps its drag/edit/delete
+  // bar in place, so it can be reached without leaving the block.
+  var pinned = null;
   var drag = null;
 
   function place(node) {
@@ -305,7 +308,7 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
   }
 
   document.addEventListener('mousemove', function (event) {
-    if (drag) return;
+    if (drag || pinned) return;
 
     var target = event.target;
     if (target && target.closest && target.closest('#cms-preview-overlay')) return;
@@ -315,13 +318,16 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
   }, true);
 
   document.addEventListener('mouseleave', function () {
-    if (!drag) overlay.removeAttribute('data-visible');
+    if (!drag && !pinned) overlay.removeAttribute('data-visible');
   });
 
   // The toolbar is fixed to the viewport, so it has to follow the block while the page scrolls.
   function follow() {
-    if (active && document.contains(active)) place(active);
-    else if (active) place(null);
+    // A pinned block that left the page (deleted, re-rendered) releases the toolbar.
+    if (pinned && !document.contains(pinned)) pinned = null;
+    var node = pinned || active;
+    if (node && document.contains(node)) place(node);
+    else if (node) place(null);
   }
   window.addEventListener('scroll', follow, true);
   window.addEventListener('resize', follow);
@@ -330,7 +336,9 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
       post(SAVE, {});
+      return;
     }
+    if (event.key === 'Escape' && pinned) release();
   });
 
   window.addEventListener('message', function (event) {
@@ -345,8 +353,13 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
       .filter(function (item) {
         return item.getAttribute(BLOCK) === payload.path;
       })[0];
-    if (!node) return;
+    if (!node) {
+      release();
+      return;
+    }
     node.setAttribute('data-cms-selected', '1');
+    pinned = node;
+    place(node);
     var rect = node.getBoundingClientRect();
     if (rect.top < 0 || rect.top > window.innerHeight - 40) {
       node.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -432,6 +445,7 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
       post(DELETE_BLOCK, { field: ref.field, index: ref.index });
       overlay.removeAttribute('data-visible');
       active = null;
+      pinned = null;
       return;
     }
     if (act === 'edit') {
@@ -459,6 +473,15 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
     post(BLOCK_MENU, { field: ref.field, index: ref.index, x: event.clientX, y: event.clientY });
   }, true);
 
+  /** Drops the pin: the toolbar goes back to following the pointer. */
+  function release() {
+    pinned = null;
+    overlay.removeAttribute('data-visible');
+    document.querySelectorAll('[' + BLOCK + '][data-cms-selected]').forEach(function (node) {
+      node.removeAttribute('data-cms-selected');
+    });
+  }
+
   // Clicking a field asks the admin to focus it (and select its block).
   document.addEventListener('click', function (event) {
     var target = event.target;
@@ -472,12 +495,23 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
     if (!region) {
       var block = target.closest('[' + BLOCK + ']');
       var blockRef = block ? parse(block) : null;
-      if (blockRef) post(EDIT_BLOCK, { field: blockRef.field, index: blockRef.index, path: blockRef.path });
+      if (!blockRef) {
+        release();
+        return;
+      }
+      pinned = block;
+      place(block);
+      post(EDIT_BLOCK, { field: blockRef.field, index: blockRef.index, path: blockRef.path });
       return;
     }
 
     event.preventDefault();
     event.stopPropagation();
+    var dono = region.closest('[' + BLOCK + ']');
+    if (dono) {
+      pinned = dono;
+      place(dono);
+    }
     post(EDIT, { field: region.getAttribute(FIELD) });
   }, true);
 
