@@ -29,9 +29,13 @@ export type LivePreviewProps = {
   /** Called when the block toolbar deletes a block. */
   onDeleteBlock?: ((field: string, index: number) => void) | undefined;
   /** Called when a block is dropped from the palette into the page. */
-  onInsertBlock?: ((field: string, type: string, index: number) => void) | undefined;
-  /** Blocks offered by the "+" menu inside the page. */
-  blockTypes?: readonly { slug: string; label: string }[] | undefined;
+  onInsertBlock?:
+    | ((field: string, type: string, index: number, block?: Record<string, unknown>) => void)
+    | undefined;
+  /** Blocks offered by the "+" menu inside the page. `block` pre-fills the new row. */
+  blockTypes?:
+    | readonly { slug: string; label: string; block?: Record<string, unknown> }[]
+    | undefined;
   /** The block outlined in the page (`layout[2]`). */
   selectedPath?: string | null | undefined;
   /** Ctrl/Cmd+S pressed inside the frame. */
@@ -146,6 +150,7 @@ export function LivePreview({
         from?: unknown;
         to?: unknown;
         path?: unknown;
+        block?: unknown;
       } | null;
       if (!payload || typeof payload.type !== 'string') return;
 
@@ -182,7 +187,11 @@ export function LivePreview({
       }
       if (payload.type === PREVIEW_INSERT_BLOCK_MESSAGE && field) {
         const type = typeof payload.blockType === 'string' ? payload.blockType : '';
-        if (type) onInsertBlock?.(field, type, Number(payload.index));
+        const block =
+          payload.block && typeof payload.block === 'object'
+            ? (payload.block as Record<string, unknown>)
+            : undefined;
+        if (type) onInsertBlock?.(field, type, Number(payload.index), block);
         return;
       }
       if (
@@ -263,12 +272,12 @@ export function LivePreview({
               ) : (
                 blockTypes.map((type) => (
                   <button
-                    key={type.slug}
+                    key={`${type.slug}:${type.block ? String(Object.values(type.block)[0] ?? '') : ''}`}
                     type="button"
                     role="menuitem"
                     className="preview-menu__item"
                     onClick={() => {
-                      onInsertBlock?.(target.field, type.slug, target.index);
+                      onInsertBlock?.(target.field, type.slug, target.index, type.block);
                       setMenu(null);
                     }}
                   >

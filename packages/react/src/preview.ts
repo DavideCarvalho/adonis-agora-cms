@@ -588,7 +588,13 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
     document.querySelectorAll('[' + BLOCK + '][data-cms-drop]').forEach(function (node) {
       node.removeAttribute('data-cms-drop');
     });
-    post(INSERT_BLOCK, { field: payload.field, blockType: payload.blockType, index: index });
+    // block carrega os valores já preenchidos (uma referência a documento, por exemplo).
+    post(INSERT_BLOCK, {
+      field: payload.field,
+      blockType: payload.blockType,
+      index: index,
+      block: payload.block || null
+    });
   });
 })();`;
 

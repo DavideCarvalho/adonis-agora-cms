@@ -8,6 +8,7 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import { useQueries } from '@tanstack/react-query';
 import {
   ArrowLeft,
   CalendarClock,
@@ -38,6 +39,7 @@ import {
 } from '../organisms/structured.js';
 import { VersionsPanel } from '../organisms/versions-panel.js';
 import { PREVIEW_BLOCK_MIME } from '../preview.js';
+import { useAdminSchema } from '../queries.js';
 import {
   blockTitle,
   fieldTitle,
@@ -48,6 +50,7 @@ import {
 } from '../registry.js';
 import type { AdminCollection, AdminDocument, AdminField, AdminPermission } from '../types.js';
 import { blocksAtPath, pathSegments } from './blocks-path.js';
+import { type PaletteEntry, paletteEntries, referenceTarget } from './palette.js';
 
 /** `false` means the write failed: the form keeps its changes marked as unsaved. */
 type WriteResult = boolean | undefined | Promise<boolean | undefined>;
@@ -344,10 +347,16 @@ export function EditForm({
     if (first) focusField(first.id);
   };
 
-  const insertBlock = (field: string, type: string, index: number) => {
+  const insertBlock = (
+    field: string,
+    type: string,
+    index: number,
+    block?: Record<string, unknown>,
+  ) => {
     const rows = getByPath(valuesRef.current, field);
     const at = Math.max(0, Math.min(index, Array.isArray(rows) ? rows.length : 0));
-    mutateRows(field, (list) => [...list.slice(0, at), { type }, ...list.slice(at)]);
+    // `block` vem antes do `type`: o tipo do bloco é o que decide o que ele é.
+    mutateRows(field, (list) => [...list.slice(0, at), { ...block, type }, ...list.slice(at)]);
     setSelected({ field, index: at });
   };
 
@@ -832,7 +841,7 @@ type VisualEditorProps = {
   onSelect: (selection: { field: string; index: number } | null) => void;
   onSelectIndex: (index: number) => void;
   onSetBlock: (field: string, index: number, row: Record<string, unknown>) => void;
-  onInsert: (field: string, type: string, index: number) => void;
+  onInsert: (field: string, type: string, index: number, block?: Record<string, unknown>) => void;
   onDelete: (field: string, index: number) => void;
   onDuplicate: (field: string, index: number) => void;
   onMove: (field: string, from: number, to: number) => void;
@@ -848,10 +857,18 @@ const DEVICES: { key: 'desktop' | 'tablet' | 'mobile'; width?: number; icon: Luc
   { key: 'mobile', width: 390, icon: Smartphone },
 ];
 
-function rowSummary(row: Record<string, unknown>, fields: readonly AdminField[]): string {
+function rowSummary(
+  row: Record<string, unknown>,
+  fields: readonly AdminField[],
+  /** Referenced document id -> its name, so a reference block reads as what it points at. */
+  names?: ReadonlyMap<string, string>,
+): string {
   for (const field of fields) {
     const value = row[field.name];
-    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value === 'string' && value.trim()) {
+      const texto = value.trim();
+      return field.type === 'relation' ? (names?.get(texto) ?? texto) : texto;
+    }
 
     // Rich text is an editor document: pull its text so the outline still says what is
     // in the block instead of showing nothing.
@@ -865,7 +882,7 @@ function rowSummary(row: Record<string, unknown>, fields: readonly AdminField[])
         .map((item) => {
           const filho = item as Record<string, unknown> | null;
           const definicao = field.blocks?.find((block) => block.slug === filho?.type);
-          return definicao ? rowSummary(filho ?? {}, definicao.fields) : '';
+          return definicao ? rowSummary(filho ?? {}, definicao.fields, names) : '';
         })
         .find((item) => item);
       if (resumo) return resumo;
@@ -941,6 +958,37 @@ function OutlineRow({
 }
 
 /**
+ * What the palette offers: the field's own blocks, with reference blocks expanded
+ * into one entry per document — a saved component appears by name, and adding it
+ * writes the reference already. The query list is one per reference block.
+ */
+function usePalette(
+  definitions: readonly { slug: string; labels?: unknown; fields: readonly AdminField[] }[],
+): PaletteEntry[] {
+  const { client } = useCms();
+  const schema = useAdminSchema();
+  const targets = definitions.map(referenceTarget);
+
+  const queries = useQueries({
+    queries: definitions.map((_, index) => ({
+      queryKey: ['cms', 'palette', targets[index]?.collection ?? ''],
+      enabled: Boolean(targets[index]),
+      staleTime: 30_000,
+      queryFn: () => client.list(targets[index]!.collection, { size: 100, depth: 0 }),
+    })),
+  });
+
+  return paletteEntries(
+    definitions,
+    // `null` while loading: the palette waits instead of showing a placeholder name.
+    (index) => queries[index]?.data?.data ?? (targets[index] ? null : []),
+    (collection) =>
+      schema.data?.collections.find((item) => item.slug === collection)?.admin?.useAsTitle,
+    blockTitle,
+  );
+}
+
+/**
  * Visual editor: the page is the canvas.
  *
  * - left: what is on the page (drag to reorder) and the blocks that can be added;
@@ -979,6 +1027,15 @@ function VisualEditor({
   const rows = target?.rows ?? [];
   // Nothing selected: the palette offers the page's own block types.
   const definitions = target?.field.blocks ?? topDefinitions;
+  const palette = usePalette(definitions);
+  // The palette already knows the name of every referenced document: the outline uses it
+  // instead of showing the raw id.
+  const names = new Map<string, string>();
+  for (const entry of palette) {
+    for (const value of Object.values(entry.block ?? {})) {
+      if (typeof value === 'string') names.set(value, entry.label);
+    }
+  }
   const row = current ? rows[current.index] : undefined;
   const definition = row ? definitions.find((item) => item.slug === row.type) : undefined;
   // The outline (and its drag ids) is the top level, whatever the inspector shows.
@@ -1015,7 +1072,7 @@ function VisualEditor({
                     id={ids[index] as string}
                     index={index}
                     label={known ? blockTitle(known) : String(item.type ?? '—')}
-                    summary={rowSummary(item, known?.fields ?? [])}
+                    summary={rowSummary(item, known?.fields ?? [], names)}
                     active={ancestorIndex === index}
                     onSelect={() => onSelectIndex(index)}
                   />
@@ -1028,23 +1085,23 @@ function VisualEditor({
         <h2 className="visual__title visual__title--spaced">{t.addBlock}</h2>
         <p className="visual__hint">{t.addBlockHint}</p>
         <div className="palette">
-          {definitions.map((item) => (
+          {palette.map((entry) => (
             <button
-              key={item.slug}
+              key={entry.key}
               type="button"
               className="palette__item palette__item--add"
               draggable
               onDragStart={(event) => {
                 event.dataTransfer.setData(
                   PREVIEW_BLOCK_MIME,
-                  JSON.stringify({ field: container, blockType: item.slug }),
+                  JSON.stringify({ field: container, blockType: entry.slug, block: entry.block }),
                 );
                 event.dataTransfer.effectAllowed = 'copy';
               }}
-              onClick={() => onInsert(container, item.slug, containerRows.length)}
+              onClick={() => onInsert(container, entry.slug, containerRows.length, entry.block)}
             >
               <Plus aria-hidden />
-              {blockTitle(item)}
+              {entry.label}
             </button>
           ))}
         </div>
@@ -1093,7 +1150,12 @@ function VisualEditor({
           onSave={onSave}
           selectedPath={current ? `${current.field}[${current.index}]` : null}
           frameWidth={DEVICES.find((item) => item.key === device)?.width}
-          blockTypes={definitions.map((item) => ({ slug: item.slug, label: blockTitle(item) }))}
+          blockTypes={palette.map((entry) => ({
+            slug: entry.slug,
+            label: entry.label,
+            // `exactOptionalPropertyTypes`: the key is left out, not set to undefined.
+            ...(entry.block ? { block: entry.block } : {}),
+          }))}
         />
       </div>
 
