@@ -852,8 +852,23 @@ function rowSummary(row: Record<string, unknown>, fields: readonly AdminField[])
   for (const field of fields) {
     const value = row[field.name];
     if (typeof value === 'string' && value.trim()) return value.trim();
+
+    // Rich text is an editor document: pull its text so the outline still says what is
+    // in the block instead of showing nothing.
+    const editor = (value as { tiptap?: unknown } | null)?.tiptap;
+    const texto = typeof editor === 'object' && editor ? textoDoDocumento(editor) : '';
+    if (texto) return texto;
   }
   return '';
+}
+
+/** The visible text of a Tiptap/ProseMirror document, in reading order. */
+function textoDoDocumento(no: unknown): string {
+  if (!no || typeof no !== 'object') return '';
+  const { text, content } = no as { text?: unknown; content?: unknown };
+  const proprio = typeof text === 'string' ? text : '';
+  const filhos = Array.isArray(content) ? content.map(textoDoDocumento).join(' ') : '';
+  return `${proprio} ${filhos}`.trim();
 }
 
 /** Kept after the drop: without it the row snaps into place instead of sliding. */
