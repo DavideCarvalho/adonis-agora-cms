@@ -26,6 +26,20 @@ node ace cms:sync   # add --force only after reading what cms:diff says it would
 `cms:diff` works as a CI gate. To own the DDL through Lucid instead, set `db: { schema: 'migrations' }` and run
 `node ace cms:generate`, which writes a migration. See [the schema workflow](/docs/schema).
 
+## Database tenancy
+
+`tenancy: { strategy: 'database' }` puts each tenant on its own connection, so the schema has to be
+applied once per database, not once per app:
+
+```bash
+node ace cms:sync --connection tenant_acme
+node ace cms:sync --connection tenant_globex
+```
+
+`--connection` is any Lucid connection name, so a new tenant is a new database plus the same
+command. The REST routes, the dev tools and the CLI pick the tenant's connection through
+`forTenant`, so nothing else changes.
+
 ## Several instances
 
 Scheduled publishing runs on a timer in each web process. It is safe to leave, but with more than one

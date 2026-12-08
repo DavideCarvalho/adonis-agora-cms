@@ -103,19 +103,32 @@ export default class CmsProvider {
       throw new CmsConfigError('db', 'the CMS needs Lucid: run `node ace add @adonisjs/lucid`');
     }
 
-    const client = filesMode
+    const database = filesMode
       ? null
-      : (((await this.app.container.make('lucid.db')) as LucidDatabase)
-          .connection()
-          .getWriteClient() as CmsKnex);
+      : ((await this.app.container.make('lucid.db')) as LucidDatabase);
+    const client = database ? (database.connection().getWriteClient() as CmsKnex) : null;
     const engine = client ? detectEngine(client) : 'pg';
     const spec = compileSchema(config, { engine });
     const events = createCmsEvents();
     const integrations = config.integrations as BuiltIntegrations | undefined;
+
+    // Database tenancy isolates by connection, so every scoped instance — REST, the dev tools and
+    // the CLI all go through `forTenant` — has to answer on its tenant's connection.
+    const tenancy = resolveTenancy(config);
+    const tenantConnection = tenancy.connection;
+    const resolveClient =
+      tenancy.strategy === 'database' && tenantConnection && database
+        ? (tenant: string | null): CmsKnex =>
+            database
+              .connection(tenant === null ? undefined : tenantConnection(tenant))
+              .getWriteClient() as CmsKnex
+        : undefined;
+
     const cms = createCms({
       config,
       engine,
       ...(client ? { client } : {}),
+      ...(resolveClient ? { resolveClient } : {}),
       // Content lives next to the app, in a directory that is part of the repository.
       ...(filesMode ? { root: this.app.makePath(storage.root) } : {}),
       events,

@@ -104,7 +104,13 @@ export type StoreEnv = {
   /** Re-read on every call, so `cms.refresh()` is visible to the store. */
   getSpec: () => SchemaSpec;
   engine: Engine;
+  /** The default connection. `resolveClient` wins when it is set. */
   client: CmsKnex | null;
+  /**
+   * Database tenancy: the connection for a tenant, resolved per scope. The default connection
+   * answers for a null tenant.
+   */
+  resolveClient?: ((tenant: string | null) => CmsKnex) | undefined;
   storage: ResolvedStorage;
   /** Absolute content root (`files` only). */
   root: string | null;

@@ -4,6 +4,7 @@
  * Every method here is the free function it replaces, with the request context already applied,
  * so the SQL path behaves exactly as it did before the store existed.
  */
+import { detectEngine } from '../db/sync.js';
 import type { CmsKnex } from '../db/types.js';
 import {
   checkDocumentPassword,
@@ -34,14 +35,28 @@ import {
 import type { CmsStore, StorageScope, StoreEnv, StoreFactory } from './types.js';
 
 export function createDbStore(env: StoreEnv & { client: CmsKnex }): StoreFactory {
-  const client = env.client;
+  // Database tenancy puts each tenant on its own connection; a WeakMap keeps `detectEngine` off
+  // the request path without assuming they all share the boot engine.
+  const engines = new WeakMap<CmsKnex, ReturnType<typeof detectEngine>>();
+
+  const engineOf = (client: CmsKnex) => {
+    let engine = engines.get(client);
+    if (engine === undefined) {
+      engine = detectEngine(client);
+      engines.set(client, engine);
+    }
+    return engine;
+  };
 
   return (scope: StorageScope): CmsStore => {
+    const client = env.resolveClient?.(scope.tenant) ?? env.client;
+    const engine = env.resolveClient ? engineOf(client) : env.engine;
+
     const ctx = (): RepoContext => ({
       spec: env.getSpec(),
       config: env.config,
       client,
-      engine: env.engine,
+      engine,
       tenant: scope.tenant,
       user: scope.user,
       req: scope.req,

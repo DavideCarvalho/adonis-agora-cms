@@ -31,6 +31,15 @@ export type CreateCmsOptions = {
    * unused by `files`, which needs no database at all.
    */
   client?: CmsKnex;
+  /**
+   * Database tenancy: the write connection for a tenant.
+   *
+   * `forTenant(t)` — which the REST routes, the dev tools and the CLI all go through — resolves
+   * its client here, so isolation comes from the connection rather than from a `_tenant_id`
+   * column. A null tenant gets `client`, the default connection. Every connection must be the same
+   * engine; a mismatch is only in the quoting, not in the data.
+   */
+  resolveClient?: (tenant: string | null) => CmsKnex;
   engine?: Engine;
   /** Absolute content root for the `files` store. Defaults to `<cwd>/<files.root>`. */
   root?: string;
@@ -154,10 +163,10 @@ type Overrides = Partial<Pick<CreateCmsOptions, 'tenant' | 'user' | 'req' | 'loc
  */
 export function createCms<C extends CmsConfig>(options: CreateCmsOptions): Cms<C> {
   const storage = resolveStorage(options.config);
-  if (storage.kind === 'db' && !options.client) {
+  if (storage.kind === 'db' && !options.client && !options.resolveClient) {
     throw new CmsConfigError(
       'storage',
-      'storage "db" needs a Lucid connection; pass `client`, or set `storage: \'files\'` to keep content as Markdown files',
+      'storage "db" needs a Lucid connection; pass `client` (or `resolveClient` for database tenancy), or set `storage: \'files\'` to keep content as Markdown files',
     );
   }
 
@@ -172,6 +181,7 @@ export function createCms<C extends CmsConfig>(options: CreateCmsOptions): Cms<C
     getSpec: () => spec,
     engine,
     client: options.client ?? null,
+    resolveClient: options.resolveClient,
     storage,
     // A relative `files.root` is relative to the app, like every other Adonis path.
     root: options.root ?? (storage.kind === 'files' ? resolve(storage.root) : null),
@@ -353,7 +363,8 @@ export function createCms<C extends CmsConfig>(options: CreateCmsOptions): Cms<C
       events: options.events,
 
       repoContext() {
-        if (!options.client) {
+        const client = options.resolveClient?.(scope.tenant) ?? options.client;
+        if (!client) {
           throw new CmsSchemaError(
             "the files store has no database: api tokens and the built-in login need `storage: 'db'`",
           );
@@ -362,8 +373,8 @@ export function createCms<C extends CmsConfig>(options: CreateCmsOptions): Cms<C
         return {
           spec,
           config: options.config,
-          client: options.client,
-          engine,
+          client,
+          engine: options.resolveClient ? detectEngine(client) : engine,
           tenant: scope.tenant,
           user: scope.user,
           req: scope.req,

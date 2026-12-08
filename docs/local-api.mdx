@@ -119,6 +119,36 @@ Every query — root and child tables — carries `_tenant_id`. `unique` is per 
 tenants can both have `hello-world`. Creating without a tenant when `required: true` throws
 `CmsForbiddenError`.
 
+### Database tenancy
+
+```ts
+tenancy: {
+  strategy: 'database',
+  connection: (tenant) => `tenant_${tenant}`, // a Lucid connection name
+}
+```
+
+Isolation comes from the connection, so the schema has no tenant column and every table lives
+once per database. The provider resolves it for you — `forTenant(t)`, which the REST routes, the
+dev tools and the CLI all go through, answers on `connection(t)` — so a config that declares this
+strategy is isolated without further wiring.
+
+Wiring it yourself (a custom server, a worker) means passing the resolver:
+
+```ts
+const cms = createCms({
+  config,
+  client: database.connection().getWriteClient(),
+  resolveClient: (tenant) =>
+    database.connection(tenant === null ? undefined : connection(tenant)).getWriteClient(),
+});
+```
+
+A null tenant gets `client`, the default connection. Every connection must be the same engine.
+
+The schema still has to exist in each database: run `node ace cms:sync --connection tenant_acme`
+(and its migration, if you own the DDL) once per tenant, like any other deploy.
+
 ## Limits (current milestone)
 
 - Partial-array merge by row id arrives with versioning/i18n; today a payload replaces the
