@@ -34,6 +34,26 @@ export const PREVIEW_SAVE_MESSAGE = 'cms:save';
 /** Set on <html> by `useLivePreviewData`: the page re-renders itself, so the bridge leaves its DOM alone. */
 export const PREVIEW_LIVE_ATTRIBUTE = 'data-cms-live';
 
+/**
+ * The `targetOrigin` for preview messages. `new URL(url, location.origin)` throws
+ * "Invalid base URL" when this document has an opaque origin (a panel embedded in a
+ * sandboxed frame reports `location.origin === 'null'`), taking the whole visual editor
+ * down with it — so resolution tries the real `href` as base, then the URL alone, and an
+ * opaque target (which matches no specific origin) posts to `'*'`.
+ */
+export function previewOriginFor(url: string, location: Pick<Location, 'origin' | 'href'>): string {
+  try {
+    const origin = new URL(url, location.href).origin;
+    return origin === 'null' || location.origin === 'null' ? '*' : origin;
+  } catch {
+    try {
+      return new URL(url).origin;
+    } catch {
+      return '*';
+    }
+  }
+}
+
 const STYLE = `
 /* Quiet until asked: the page reads as the page, and only the block under the pointer shows chrome. */
 [${PREVIEW_FIELD_ATTRIBUTE}] {

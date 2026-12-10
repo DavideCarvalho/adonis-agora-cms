@@ -13,6 +13,7 @@ import {
   PREVIEW_MOVE_BLOCK_MESSAGE,
   PREVIEW_SAVE_MESSAGE,
   PREVIEW_SELECT_BLOCK_MESSAGE,
+  previewOriginFor,
 } from '../preview.js';
 
 export type LivePreviewProps = {
@@ -87,14 +88,14 @@ export function LivePreview({
     if (!open) return;
     const target = frame.current?.contentWindow;
     if (!target) return;
-    const origin = new URL(url, window.location.origin).origin;
+    const origin = previewOriginFor(url, window.location);
     target.postMessage({ type: 'cms:preview', data }, origin);
   }, [data, open, url]);
 
   const postSelection = useCallback(() => {
     const target = frame.current?.contentWindow;
     if (!target) return;
-    const origin = new URL(url, window.location.origin).origin;
+    const origin = previewOriginFor(url, window.location);
     target.postMessage({ type: PREVIEW_SELECT_BLOCK_MESSAGE, path: selectedPath ?? null }, origin);
   }, [selectedPath, url]);
 
@@ -229,7 +230,7 @@ export function LivePreview({
     // A reload of the frame renders the saved document; bring the unsaved edits back.
     const target = frame.current?.contentWindow;
     if (target) {
-      const origin = new URL(url, window.location.origin).origin;
+      const origin = previewOriginFor(url, window.location);
       target.postMessage({ type: 'cms:preview', data: latest.current }, origin);
     }
     postSelection();
