@@ -2,11 +2,17 @@ import {
   closestCenter,
   DndContext,
   type DragEndEvent,
+  KeyboardSensor,
   PointerSensor,
   useSensor,
   useSensors,
 } from '@dnd-kit/core';
-import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { useQueries } from '@tanstack/react-query';
 import {
@@ -981,7 +987,10 @@ function usePalette(
   return paletteEntries(
     definitions,
     // `null` while loading: the palette waits instead of showing a placeholder name.
-    (index) => queries[index]?.data?.data ?? (targets[index] ? null : []),
+    // A failed list reads as empty instead, so the block itself stays addable
+    // (with the picker inside the row) rather than vanishing from the palette.
+    (index) =>
+      queries[index]?.data?.data ?? (targets[index] && !queries[index]?.isError ? null : []),
     (collection) =>
       schema.data?.collections.find((item) => item.slug === collection)?.admin?.useAsTitle,
     blockTitle,
@@ -1015,7 +1024,12 @@ function VisualEditor({
 }: VisualEditorProps) {
   const t = useMessages();
   const [device, setDevice] = useState<(typeof DEVICES)[number]['key']>('desktop');
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
+  // Pointer drags the outline; the keyboard does too (Space lifts the focused
+  // handle, arrows move it, Space drops) — reorder cannot be pointer-only.
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
   // The outline always lists the top level (`layout`); the inspector may be on a block
   // nested inside one, which the canvas selects by path.
   const topRows = Array.isArray(values[blocksField.name])

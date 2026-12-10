@@ -110,6 +110,7 @@ describe('documentLabel', () => {
   it('uses the configured title field, then the usual ones, then the id', () => {
     expect(documentLabel({ id: 'x', nome: 'Nome', titulo: 'Título' }, 'nome')).toBe('Nome');
     expect(documentLabel({ id: 'x', nome: 'Nome', titulo: 'Título' })).toBe('Título');
+    expect(documentLabel({ id: 'x', nome: 'Nome' })).toBe('Nome');
     expect(documentLabel({ id: 'x' })).toBe('x');
   });
 });

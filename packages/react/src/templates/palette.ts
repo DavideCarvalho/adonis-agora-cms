@@ -41,7 +41,14 @@ export function referenceTarget(
 export function documentLabel(doc: AdminDocument, titleField?: string): string {
   const configured = titleField ? doc[titleField] : undefined;
   const candidate =
-    configured ?? doc.title ?? doc.rotulo ?? doc.titulo ?? doc.name ?? doc.label ?? doc.slug;
+    configured ??
+    doc.title ??
+    doc.rotulo ??
+    doc.titulo ??
+    doc.name ??
+    doc.nome ??
+    doc.label ??
+    doc.slug;
 
   return typeof candidate === 'string' && candidate.length > 0 ? candidate : String(doc.id);
 }
