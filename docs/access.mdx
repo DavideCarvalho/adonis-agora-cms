@@ -106,6 +106,29 @@ collection('posts', { access: { update: access.bouncer(editPost) }, fields: [] }
 `access.authz('posts')` checks `posts.read`, `posts.create`, `posts.update` and `posts.delete`, and refuses a
 guest. On a field, pass the check too: `access.authz('posts', (user, ability) => authz.can(user, ability))`.
 
+## Who is asking
+
+Rules receive the request's principal, which the provider resolves from `integrations.auth`:
+`auth.adonis()` (the `@adonisjs/auth` guard, checked silently), `auth.authkit()` (the
+`@adonis-agora/authkit-client` session identity — `sub` id, email, profile name and
+`globalRoles`, from `ctx.authkit` on 1.x or the authenticator on `ctx.auth`), or your own:
+
+```ts
+import { auth, defineConfig } from '@adonis-agora/cms';
+
+defineConfig({
+  integrations: {
+    auth: auth.custom((ctx) => currentUser(ctx)), // a session, a guard, a JWT — your call
+  },
+  // …
+});
+```
+
+A plain `{ resolveUser }` object in `integrations.auth` is the same port without the factory.
+Pair it with `admin.authorize` reading the same place (see Admin → Who may open the panel) and
+with `access.authz(slug, can)` — your `can(user, ability)` is the check that decides, e.g.
+`can: (user, ability) => ability.endsWith('.read') || user?.role === 'admin'`.
+
 ## Your own code
 
 The Local API applies the same rules with the instance's user. `cms.as(user)` scopes it to someone, and

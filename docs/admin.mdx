@@ -146,6 +146,57 @@ admin: {
 }
 ```
 
+## Who may open the panel
+
+`admin.authorize` is the same contract every Agora console takes — an inline function, an
+authorizer class built through the container, or a lazy import. It gates the panel page itself
+and the console endpoints (`/consoles`, search); what a signed-in principal may do once inside
+is still each collection's `access` rules. Answers fail closed:
+
+- `true` / `{ allowed: true }` — let the request through;
+- `{ allowed: false, reason: 'unauthenticated' }` — `401`;
+- `{ allowed: false }` / `false` — `403`;
+- `{ redirectTo: '/login' }` — a page navigation is redirected (`302`); an API call gets a `401`
+  carrying `redirectTo` for the panel to send the browser there.
+
+A hook that throws is a `403`. Omitted, the historical default stands: open in development and
+test, and in production only a signed-in principal that may read some collection or global.
+
+The ready-made checks from the sibling libraries fit as-is:
+
+```ts
+import { authkitDashboardAuthorize } from '@adonis-agora/authkit-client';
+import { authorizeByRoles } from '@adonis-agora/authz';
+import { anyAuthorize, authorizeByToken } from '@adonis-agora/cms';
+
+admin: {
+  // authkit session + ADMIN global role, with a login page for browsers:
+  authorize: authkitDashboardAuthorize({ loginPath: '/login' }),
+  // …or authz roles:
+  // authorize: authorizeByRoles({ roles: ['ADMIN'], loginPath: '/login' }),
+  // …or a machine token for scripts and the signed-in admin for the browser:
+  // authorize: anyAuthorize(
+  //   authorizeByToken({ token: env.get('CONSOLE_TOKEN') }),
+  //   authkitDashboardAuthorize({ loginPath: '/login' }),
+  // ),
+}
+```
+
+Your own check is the same shape — read your session, guard or JWT and answer:
+
+```ts
+admin: {
+  authorize: (ctx) => {
+    const user = currentUser(ctx);
+    return user?.role === 'admin' ? true : { redirectTo: '/login?redirect=/admin' };
+  },
+}
+```
+
+Whichever way the panel is gated, the principal the REST API acts as comes from
+`integrations.auth` (`auth.adonis()`, `auth.authkit()` or `auth.custom(resolveUser)` — see
+Access control), so the gate and the rules read the same user.
+
 ## Shield and CSRF
 
 `@adonisjs/shield` refuses a state-changing request that carries only cookies, and the redirect it

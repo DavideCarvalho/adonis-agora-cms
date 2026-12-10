@@ -5,6 +5,7 @@ import type { ApplicationService } from '@adonisjs/core/types';
 type CmsConsoleLike = {
   shellFields(ctx: unknown): Promise<unknown>;
   register(container: unknown, router: unknown, logger?: unknown): Promise<void>;
+  authorize?(ctx: unknown): Promise<{ allowed: boolean; reason?: string; redirectTo?: string }>;
 };
 
 const CMS_CONSOLE_BINDING = 'cms.console';
@@ -94,6 +95,31 @@ export default class CmsAdminProvider {
       }
     };
 
+    // The shell page is gated by the console's `authorize` (`admin.authorize` in the CMS config,
+    // the shared Agora console contract); static assets are public — the data behind them is
+    // governed by the REST access rules. A missing gate (an older console copy) serves as before.
+    const gate = async (context: unknown): Promise<boolean> => {
+      if (!container.hasBinding(CMS_CONSOLE_BINDING)) return true;
+      let decision: Awaited<ReturnType<NonNullable<CmsConsoleLike['authorize']>>> | undefined;
+      try {
+        const cmsConsole = (await container.make(CMS_CONSOLE_BINDING)) as CmsConsoleLike;
+        if (typeof cmsConsole.authorize !== 'function') return true;
+        decision = await cmsConsole.authorize(context);
+      } catch {
+        decision = { allowed: false, reason: 'forbidden' };
+      }
+      const action = panelShellAction(decision);
+      if (action.type === 'serve') return true;
+      const ctx = context as ContextLike;
+      if (action.type === 'redirect') {
+        ctx.response.header('location', action.to);
+        ctx.response.status(302).send('');
+        return false;
+      }
+      ctx.response.status(action.status).send(action.message);
+      return false;
+    };
+
     const serve = async (context: unknown) => {
       const ctx = context as ContextLike;
       const url = ctx.request.url().split('?')[0] ?? '';
@@ -109,11 +135,13 @@ export default class CmsAdminProvider {
             .send('Admin bundle not built. Run `pnpm --filter @adonis-agora/cms-admin build`.');
           return;
         }
+        if (!(await gate(context))) return;
         sendPage(ctx, await page(context, String(html.body)));
         return;
       }
 
       if (file === '/index.html') {
+        if (!(await gate(context))) return;
         sendPage(ctx, await page(context, String(body.body)));
         return;
       }
@@ -124,6 +152,35 @@ export default class CmsAdminProvider {
     router.get(basePath, serve);
     router.get(`${basePath}/*`, serve);
   }
+}
+
+/** What the provider does with a console `authorize` verdict on the shell page. */
+export type PanelShellAction =
+  | { type: 'serve' }
+  | { type: 'redirect'; to: string }
+  | { type: 'deny'; status: 401 | 403; message: string };
+
+/**
+ * Map a console `authorize` verdict to the shell response: allowed serves; a same-origin
+ * `redirectTo` (the sign-in page) redirects a page navigation; anything else is denied — `401`
+ * when unauthenticated, `403` otherwise. A redirect off-origin is refused and denied instead:
+ * the verdict comes from app config, but a `//host` or absolute URL must never turn the panel
+ * into an open redirector.
+ */
+export function panelShellAction(
+  decision: { allowed: boolean; reason?: string; redirectTo?: string } | undefined,
+): PanelShellAction {
+  if (decision?.allowed) return { type: 'serve' };
+  if (decision?.redirectTo && isSameOriginPath(decision.redirectTo)) {
+    return { type: 'redirect', to: decision.redirectTo };
+  }
+  return decision?.reason === 'unauthenticated'
+    ? { type: 'deny', status: 401, message: 'Sign in to open the CMS panel.' }
+    : { type: 'deny', status: 403, message: 'Forbidden: you may not open the CMS panel.' };
+}
+
+function isSameOriginPath(path: unknown): path is string {
+  return typeof path === 'string' && path.startsWith('/') && !path.startsWith('//');
 }
 
 /** The page carries the viewer and a CSRF token: never cache it. */

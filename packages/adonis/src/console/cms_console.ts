@@ -3,6 +3,7 @@ import type { CmsConfig, CollectionConfig, FieldConfig } from '../config/types.j
 import { resolveVersions } from '../config/types.js';
 import type { Cms } from '../local_api/index.js';
 import { type CmsRouter, type RegisterCmsRoutesOptions, scopeCmsRequest } from '../rest/routes.js';
+import { resolveConsoleAuthorize } from './authorize.js';
 import {
   type AgoraConsoleSearchHit,
   type HttpContext,
@@ -57,7 +58,7 @@ export type CmsConsole = {
    * May this request open the admin? It reads like the panel does: a signed-in principal (any
    * principal outside production) that may read at least one collection or global.
    */
-  authorize(ctx: HttpContext): Promise<{ allowed: boolean; reason?: string }>;
+  authorize(ctx: HttpContext): Promise<{ allowed: boolean; reason?: string; redirectTo?: string }>;
   /** Documents whose title or slug contains `q`, as the request's principal may read them. */
   search(ctx: HttpContext, q: string, limit: number): Promise<AgoraConsoleSearchHit[]>;
   /** The data-block fields: switcher, ⌘K search, viewer and sign-out. */
@@ -134,10 +135,28 @@ export function createCmsConsole(options: {
     }
   };
 
+  // `admin.authorize` (the shared Agora console contract) governs who may open the panel when
+  // set; omitted, the historical default below applies. Either way the principal must still be
+  // able to read something, or the panel would open onto an empty schema.
+  const panelAuthorize = config.admin?.authorize
+    ? resolveConsoleAuthorize(config.admin.authorize)
+    : null;
+
   const authorize: CmsConsole['authorize'] = async (ctx) => {
+    if (panelAuthorize) {
+      const decision = await panelAuthorize(ctx);
+      if (!decision.allowed) {
+        return decision.status === 302
+          ? { allowed: false, reason: 'unauthenticated', redirectTo: decision.redirectTo }
+          : {
+              allowed: false,
+              reason: decision.reason === 'unauthenticated' ? 'unauthenticated' : 'forbidden',
+            };
+      }
+    }
     const instance = await scoped(ctx);
     if (!instance) return { allowed: false, reason: 'forbidden' };
-    if (!instance.user && options.inProduction)
+    if (!panelAuthorize && !instance.user && options.inProduction)
       return { allowed: false, reason: 'unauthenticated' };
     const schema = await toAdminSchema(instance.config, { user: instance.user });
     const readable = Object.values(schema.permissions).some((permission) => permission.read);
@@ -261,6 +280,8 @@ export function createCmsConsole(options: {
             error: {
               code: status === 401 ? 'CMS_UNAUTHORIZED' : 'CMS_FORBIDDEN',
               message: decision.reason,
+              // An API call is never redirected: the caller (the panel) sends the browser there.
+              ...(decision.redirectTo ? { redirectTo: decision.redirectTo } : {}),
             },
           });
         }

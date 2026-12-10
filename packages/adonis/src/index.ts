@@ -36,6 +36,20 @@ export {
   resolveTenancy,
 } from './config/types.js';
 export { assertValidConfig, validateConfig } from './config/validate.js';
+export type {
+  AuthorizeByTokenOptions,
+  ConsoleAuthorize,
+  ConsoleAuthorizeDecision,
+  ConsoleAuthorizeResult,
+  ConsoleAuthorizer,
+  ConsoleAuthorizerClass,
+} from './console/authorize.js';
+export {
+  anyAuthorize,
+  authorizeByToken,
+  normalizeConsoleAuthorizeResult,
+  resolveConsoleAuthorize,
+} from './console/authorize.js';
 export {
   CMS_CONSOLE_BINDING,
   CMS_CONSOLE_ID,
@@ -63,8 +77,8 @@ export type * from './db/types.js';
 export type { CmsDevToolsOptions } from './dev_tools/tools.js';
 export { cmsDevTools, registerCmsDevTools } from './dev_tools/tools.js';
 export { CmsConfigError, CmsError, CmsSchemaError, CmsValidationError } from './errors.js';
-export type { CmsAuthAdapter } from './integrations/authkit.js';
-export { requiresRole, requiresUser } from './integrations/authkit.js';
+export type { AuthkitIdentityLike, CmsAuthAdapter } from './integrations/authkit.js';
+export { requiresRole, requiresUser, userFromAuthkitIdentity } from './integrations/authkit.js';
 export type { CanCheck } from './integrations/authz.js';
 export type { CmsAdapter } from './integrations/container.js';
 export type { CmsEvent, CmsEventBus, CmsEventListener } from './integrations/durable.js';

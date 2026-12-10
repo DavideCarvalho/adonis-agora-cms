@@ -116,6 +116,37 @@ describe('createCmsConsole', () => {
     expect(await console.authorize(ctxFor().ctx)).toEqual({ allowed: false, reason: 'forbidden' });
   });
 
+  it('lets admin.authorize govern who may open the panel, with its redirect', async () => {
+    const gated = defineConfig({
+      db: { id: 'uuid' },
+      admin: {
+        authorize: (ctx: unknown) =>
+          (ctx as { request: { header(name: string): string | undefined } }).request.header('x-me')
+            ? true
+            : { redirectTo: '/login?redirect=/admin' },
+      },
+      collections: [collection('posts', { fields: [fields.text('title')] })],
+    });
+    const { console: gatedConsole } = await mount({
+      cmsConfig: gated as typeof config,
+      inProduction: true,
+    });
+    // No sign-in outside production would open it; the app's own gate says login first.
+    const anonymous = ctxFor().ctx;
+    (anonymous.request as { header?: unknown }).header = () => undefined;
+    expect(await gatedConsole.authorize(anonymous)).toEqual({
+      allowed: false,
+      reason: 'unauthenticated',
+      redirectTo: '/login?redirect=/admin',
+    });
+
+    const open = await mount({ cmsConfig: gated as typeof config, inProduction: true });
+    const ctx = ctxFor().ctx;
+    (ctx.request as { header?: unknown }).header = (name: string) =>
+      name === 'x-me' ? 'ann' : undefined;
+    expect(await open.console.authorize(ctx)).toEqual({ allowed: true });
+  });
+
   it('searches documents by title or slug, best match first, as the REST API reads them', async () => {
     const { cms, console } = await mount();
     const posts = cms.collection('posts' as never);
