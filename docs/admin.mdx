@@ -209,6 +209,23 @@ It does need the cookie, so keep `csrf.enableXsrfCookie` (the default) on. With 
 cannot satisfy Shield: keep `/api/cms` out of the CSRF and session middleware and authenticate the
 REST calls with an API token (`Authorization: Bearer`).
 
+## Bodyparser whitespace (rich text)
+
+Adonis' bodyparser defaults to `trimWhitespaces: true` for the JSON parser, and the reviver
+trims **every** string in the request body recursively. Rich text documents live on boundary
+spaces — `"Pensar"` bold followed by `" com mais clareza"` — so a default-configured app
+silently saves `"Pensarcom mais clareza"` and loses the spaces on every save. Turn it off for
+the JSON parser in your `config/bodyparser.ts`:
+
+```ts
+json: {
+  convertEmptyStringsToNull: true,
+  trimWhitespaces: false,
+}
+```
+
+Form and multipart trimming can stay on; only the JSON parser touches document payloads.
+
 ## Blocks inside blocks
 
 `fields.blocks` can live inside a block's own fields, and the visual editor selects the piece you
