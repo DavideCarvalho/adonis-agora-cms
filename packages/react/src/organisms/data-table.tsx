@@ -108,7 +108,11 @@ export function DataTable({
           .filter((item) => columns.includes(item) || item === name);
     if (next.length === 0) return;
     setCustom(next);
-    localStorage.setItem(columnsKey, JSON.stringify(next));
+    try {
+      localStorage.setItem(columnsKey, JSON.stringify(next));
+    } catch {
+      // Storage unavailable: the choice still applies for this session.
+    }
   };
   const showUpdated = docs.some((doc) => typeof doc.updatedAt === 'string');
   const selectable = Boolean(onDeleteMany && permission?.delete && !showDeleted);

@@ -14,6 +14,14 @@ describe('csrfHeaders', () => {
     expect(csrfHeaders(() => jar)).toEqual({ 'x-xsrf-token': 'e%3Agcm.v1%3Atok.aaa.bbb' });
   });
 
+  it('sends nothing instead of throwing when the jar is unreadable (sandboxed document)', () => {
+    expect(
+      csrfHeaders(() => {
+        throw new DOMException('sandboxed', 'SecurityError');
+      }),
+    ).toEqual({});
+  });
+
   it('sends nothing when the app has no cookie (CSRF disabled, or first request)', () => {
     expect(csrfHeaders(() => 'adonis-session=s%3Axyz')).toEqual({});
     expect(csrfHeaders(() => '')).toEqual({});

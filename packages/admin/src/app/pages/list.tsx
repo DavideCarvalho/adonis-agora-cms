@@ -525,7 +525,11 @@ function SavedFilters({
   const [active, setActive] = useState('');
   const names = Object.keys(saved).sort();
   const store = (next: Record<string, SavedFilter>) => {
-    window.localStorage.setItem(savedFiltersKey(slug), JSON.stringify(next));
+    try {
+      window.localStorage.setItem(savedFiltersKey(slug), JSON.stringify(next));
+    } catch {
+      // Storage unavailable (private window, sandboxed document): keep the view in memory.
+    }
     setSaved(next);
   };
 
