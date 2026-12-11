@@ -979,7 +979,9 @@ function usePalette(
     queries: definitions.map((_, index) => ({
       queryKey: ['cms', 'palette', targets[index]?.collection ?? ''],
       enabled: Boolean(targets[index]),
-      staleTime: 30_000,
+      // No stale window: a component created since the panel opened must appear
+      // next time the editor mounts, not up to half a minute later.
+      staleTime: 0,
       queryFn: () => client.list(targets[index]!.collection, { size: 100, depth: 0 }),
     })),
   });
@@ -1024,6 +1026,7 @@ function VisualEditor({
 }: VisualEditorProps) {
   const t = useMessages();
   const [device, setDevice] = useState<(typeof DEVICES)[number]['key']>('desktop');
+  const [paletteFilter, setPaletteFilter] = useState('');
   // Pointer drags the outline; the keyboard does too (Space lifts the focused
   // handle, arrows move it, Space drops) — reorder cannot be pointer-only.
   const sensors = useSensors(
@@ -1042,6 +1045,10 @@ function VisualEditor({
   // Nothing selected: the palette offers the page's own block types.
   const definitions = target?.field.blocks ?? topDefinitions;
   const palette = usePalette(definitions);
+  const paletteBusca = paletteFilter.trim().toLowerCase();
+  const paletteVisivel = paletteBusca
+    ? palette.filter((entry) => entry.label.toLowerCase().includes(paletteBusca))
+    : palette;
   // The palette already knows the name of every referenced document: the outline uses it
   // instead of showing the raw id.
   const names = new Map<string, string>();
@@ -1098,8 +1105,18 @@ function VisualEditor({
 
         <h2 className="visual__title visual__title--spaced">{t.addBlock}</h2>
         <p className="visual__hint">{t.addBlockHint}</p>
+        {palette.length > 6 && (
+          <input
+            type="search"
+            className="palette__search"
+            value={paletteFilter}
+            placeholder={t.paletteFilter}
+            aria-label={t.paletteFilter}
+            onChange={(event) => setPaletteFilter(event.target.value)}
+          />
+        )}
         <div className="palette">
-          {palette.map((entry) => (
+          {paletteVisivel.map((entry) => (
             <button
               key={entry.key}
               type="button"

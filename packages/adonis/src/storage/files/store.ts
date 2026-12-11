@@ -106,12 +106,37 @@ function build(env: FilesEnv, scope: StorageScope, locks: LockTable): CmsStore {
 
   const absolute = (path: string): string => assertInside(env.root, path);
 
-  const readText = async (path: string): Promise<{ text: string; updatedAt: Date } | null> => {
+  // Reading is the hot path (every find/list/search re-reads the collection), so file
+  // contents and decoded documents are cached by path + mtime + size: an unchanged file
+  // costs one stat instead of a read + YAML parse + decode. Writes through this store
+  // drop the entry; an outside edit changes mtime/size and misses naturally. Callers
+  // always receive clones from the document cache, since listing code mutates docs
+  // (field stripping, relation population) on the way out.
+  type FileStamp = { mtimeMs: number; size: number };
+  const textCache = new Map<string, FileStamp & { text: string; updatedAt: Date }>();
+  const entryCache = new Map<string, FileStamp & { doc: Record<string, unknown> }>();
+  const remember = <V>(cache: Map<string, V>, key: string, value: V): void => {
+    if (cache.size > 1000) cache.clear();
+    cache.set(key, value);
+  };
+
+  const readText = async (
+    path: string,
+  ): Promise<{ text: string; updatedAt: Date; stamp: FileStamp; path: string } | null> => {
     const target = absolute(path);
     try {
-      const [text, info] = await Promise.all([readFile(target, 'utf8'), stat(target)]);
-      return { text, updatedAt: info.mtime };
+      const info = await stat(target);
+      const stamp = { mtimeMs: info.mtimeMs, size: info.size };
+      const cached = textCache.get(target);
+      if (cached && cached.mtimeMs === stamp.mtimeMs && cached.size === stamp.size) {
+        return { text: cached.text, updatedAt: cached.updatedAt, stamp, path: target };
+      }
+      const text = await readFile(target, 'utf8');
+      remember(textCache, target, { ...stamp, text, updatedAt: info.mtime });
+      return { text, updatedAt: info.mtime, stamp, path: target };
     } catch {
+      textCache.delete(target);
+      entryCache.delete(target);
       return null;
     }
   };
@@ -123,6 +148,8 @@ function build(env: FilesEnv, scope: StorageScope, locks: LockTable): CmsStore {
     const temporary = `${target}.tmp-${randomUUID()}`;
     await writeFile(temporary, text, 'utf8');
     await rename(temporary, target);
+    textCache.delete(target);
+    entryCache.delete(target);
   };
 
   const listDirectory = async (path: string): Promise<string[]> => {
@@ -136,23 +163,30 @@ function build(env: FilesEnv, scope: StorageScope, locks: LockTable): CmsStore {
 
   /* --------------------------------------------------------------- reading docs */
 
+  type ReadFile = { text: string; updatedAt: Date; stamp: FileStamp; path: string };
+
   const decorate = async (
     slug: string,
     id: string,
-    text: string,
-    updatedAt: Date,
+    file: ReadFile,
   ): Promise<Record<string, unknown>> => {
-    const entry = splitFrontmatter(text, `${slug}/${id}.${extension}`);
+    const cached = entryCache.get(file.path);
+    if (cached && cached.mtimeMs === file.stamp.mtimeMs && cached.size === file.stamp.size) {
+      return structuredClone(cached.doc);
+    }
+    const entry = splitFrontmatter(file.text, `${slug}/${id}.${extension}`);
     const target = join(collectionDir(env.root, slug), `${id}.${extension}`);
-    const createdAt = await birthTime(target, updatedAt);
-    return toDocument(mapContext(slug), id, entry, { createdAt, updatedAt });
+    const createdAt = await birthTime(target, file.updatedAt);
+    const doc = toDocument(mapContext(slug), id, entry, { createdAt, updatedAt: file.updatedAt });
+    remember(entryCache, file.path, { ...file.stamp, doc });
+    return structuredClone(doc);
   };
 
   const readDoc = async (slug: string, id: string): Promise<Record<string, unknown> | null> => {
     if (!isSafeId(id)) return null;
     const file = await readText(entryPath(env.root, slug, id, extension));
     if (!file) return null;
-    return decorate(slug, id, file.text, file.updatedAt);
+    return decorate(slug, id, file);
   };
 
   const readFromTrash = async (
@@ -162,7 +196,7 @@ function build(env: FilesEnv, scope: StorageScope, locks: LockTable): CmsStore {
     if (!isSafeId(id)) return null;
     const file = await readText(trashPath(env.root, slug, id, extension));
     if (!file) return null;
-    return decorate(slug, id, file.text, file.updatedAt);
+    return decorate(slug, id, file);
   };
 
   const listDocs = async (slug: string, deleted: boolean): Promise<Record<string, unknown>[]> => {
@@ -175,7 +209,7 @@ function build(env: FilesEnv, scope: StorageScope, locks: LockTable): CmsStore {
       if (!isSafeId(id)) continue;
       const file = await readText(join(directory, name));
       if (!file) continue;
-      docs.push(await decorate(slug, id, file.text, file.updatedAt));
+      docs.push(await decorate(slug, id, file));
     }
     // No sort means id order: readdir order is whatever the file system feels like.
     return docs;
@@ -190,6 +224,136 @@ function build(env: FilesEnv, scope: StorageScope, locks: LockTable): CmsStore {
   const writeGlobal = async (slug: string, doc: Record<string, unknown>): Promise<void> => {
     const entry = toEntry(mapContext(slug), doc);
     await writeText(globalPath(env.root, slug, extension), joinFrontmatter(entry));
+  };
+
+  /* ------------------------------------------------------- referential integrity */
+
+  type Referrer = { slug: string; id: string; path: string };
+
+  const asObject = (value: unknown): Record<string, unknown> =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+
+  /** Every relation/upload value pointing at `targetSlug/targetId`, with its field path. */
+  const referrersOf = async (targetSlug: string, targetId: string): Promise<Referrer[]> => {
+    const found: Referrer[] = [];
+    const seen = new Set<string>();
+    const push = (slug: string, id: string, path: string) => {
+      const key = `${slug}/${id}@${path}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      found.push({ slug, id, path });
+    };
+    const collect = (slug: string, docId: string, value: unknown, path: string): void => {
+      if (typeof value === 'string') {
+        if (value === targetId) push(slug, docId, path);
+        return;
+      }
+      if (Array.isArray(value)) {
+        value.forEach((item, index) => {
+          collect(slug, docId, item, `${path}[${index}]`);
+        });
+        return;
+      }
+      if (
+        value &&
+        typeof value === 'object' &&
+        String((value as { id?: unknown }).id) === targetId
+      ) {
+        push(slug, docId, path);
+      }
+    };
+    const scan = (
+      slug: string,
+      docId: string,
+      fields: readonly FieldConfig[],
+      container: Record<string, unknown>,
+      prefix: string,
+    ): void => {
+      for (const field of fields) {
+        if (field.type === 'tabs') {
+          for (const tab of field.tabs) scan(slug, docId, tab.fields, container, prefix);
+          continue;
+        }
+        if (field.type === 'row' || field.type === 'collapsible') {
+          scan(slug, docId, field.fields, container, prefix);
+          continue;
+        }
+        const path = prefix ? `${prefix}.${field.name}` : field.name;
+        const value = container[field.name];
+        if (field.type === 'relation' || field.type === 'upload') {
+          const targets = Array.isArray(field.relationTo) ? field.relationTo : [field.relationTo];
+          if (targets.includes(targetSlug)) collect(slug, docId, value, path);
+          continue;
+        }
+        if (field.type === 'array' && Array.isArray(value)) {
+          value.forEach((row, index) => {
+            scan(slug, docId, field.fields, asObject(row), `${path}[${index}]`);
+          });
+          continue;
+        }
+        if (field.type === 'blocks' && Array.isArray(value)) {
+          value.forEach((row, index) => {
+            const object = asObject(row);
+            const definition = field.blocks.find(
+              (block) => block.slug === String(object.type ?? ''),
+            );
+            if (definition) {
+              scan(slug, docId, definition.fields, object, `${path}[${index}]`);
+            }
+          });
+          continue;
+        }
+        if (field.type === 'group') {
+          scan(slug, docId, field.fields, asObject(value), path);
+        }
+      }
+    };
+    const scanDoc = (slug: string, doc: Record<string, unknown>) => {
+      const docId = String(doc.id ?? slug);
+      // A document referencing itself never blocks its own deletion or rename.
+      if (slug === targetSlug && docId === targetId) return;
+      scan(slug, docId, fieldsOf(slug), doc, '');
+    };
+
+    for (const item of env.config.collections ?? []) {
+      for (const doc of await listDocs(item.slug, false)) scanDoc(item.slug, doc);
+    }
+    for (const item of env.config.globals ?? []) {
+      const doc = await readGlobalDoc(item.slug);
+      if (doc) scanDoc(item.slug, doc);
+    }
+    return found;
+  };
+
+  const describeReferrers = (refs: Referrer[]): string => {
+    const shown = refs
+      .slice(0, 3)
+      .map((ref) => `${ref.slug}/${ref.id} (${ref.path})`)
+      .join(', ');
+    return refs.length > 3 ? `${shown} and ${refs.length - 3} more` : shown;
+  };
+
+  /**
+   * Deleting or renaming (the file name IS the id here) a referenced document breaks every
+   * reference to it, silently, on the public site. Refuse with the referrers named;
+   * `{ force: true }` is the explicit override, like force delete.
+   */
+  const guardUnreferenced = async (
+    slug: string,
+    id: string,
+    options: { force?: boolean },
+    action: 'delete' | 'rename',
+  ): Promise<void> => {
+    if (options.force === true) return;
+    const refs = await referrersOf(slug, id);
+    if (refs.length === 0) return;
+    throw new CmsConflictError(
+      action === 'delete'
+        ? `"${slug}/${id}" is referenced by ${describeReferrers(refs)} — remove those references first, or pass { force: true }`
+        : `renaming "${slug}/${id}" would break references from ${describeReferrers(refs)} — remove those references first, or pass { force: true }`,
+    );
   };
 
   /* ------------------------------------------------------------------- creation */
@@ -547,6 +711,7 @@ function build(env: FilesEnv, scope: StorageScope, locks: LockTable): CmsStore {
 
       const nextId = renamedId(fields, id, validated);
       if (nextId !== id) {
+        await guardUnreferenced(slug, id, options, 'rename');
         const target = entryPath(env.root, slug, nextId, extension);
         if (await readText(target)) {
           throw new CmsConflictError(`"${slug}/${nextId}" already exists`);
@@ -584,6 +749,8 @@ function build(env: FilesEnv, scope: StorageScope, locks: LockTable): CmsStore {
         options.overrideAccess,
       );
       if (!access.allowed) throw denied(ctx, `delete "${slug}" is not allowed`);
+
+      await guardUnreferenced(slug, id, options, 'delete');
 
       await runHooks(ctx, slug, 'beforeDelete', {}, { operation: 'delete', id, doc: current });
 

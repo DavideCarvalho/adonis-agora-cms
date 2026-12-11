@@ -116,6 +116,16 @@ operators, applied in memory. Two details follow from that:
 `delete()` removes the file. A collection with `softDelete: true` moves it to `_trash/<collection>/`
 instead, and `restore()` puts it back; `{ force: true }` always removes for real.
 
+Deleting — and renaming, since the file name is the id — a document that other documents point at
+through a `relation` or `upload` field is refused with a conflict naming the referrers
+(`pages/home (layout[1].referencia)`), instead of silently breaking those references on the public
+site. `{ force: true }` overrides, for both delete and a slug-changing update. References inside
+blocks, arrays and groups are found too; a document referencing itself never blocks itself.
+
+Reads are cached by file path + mtime + size (contents and decoded documents), so repeated
+finds/lists don't re-read and re-parse every file. Writes invalidate their entry, and an edit made
+outside the CMS is picked up on the next read when its mtime or size changes.
+
 ## History is git
 
 There is no version table, and none is needed: the entry is a file and the repository already keeps
