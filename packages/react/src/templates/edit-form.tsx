@@ -970,20 +970,49 @@ function OutlineRow({
  */
 function usePalette(
   definitions: readonly { slug: string; labels?: unknown; fields: readonly AdminField[] }[],
+  search = '',
 ): PaletteEntry[] {
   const { client } = useCms();
   const schema = useAdminSchema();
   const targets = definitions.map(referenceTarget);
+  const term = search.trim();
+
+  // With a search term the list is asked server-side (`iContains` on the target
+  // collection's title field), so the palette is not capped by the first page of
+  // documents. Without a searchable field it falls back to fetching and the
+  // caller filters by label.
+  const searchFieldOf = (collectionSlug: string): string | undefined => {
+    const collection = schema.data?.collections.find((item) => item.slug === collectionSlug);
+    if (!collection) return undefined;
+    const wanted = [collection.admin?.useAsTitle, 'title', 'name', 'nome', 'slug'];
+    return wanted.find((name) =>
+      name
+        ? collection.fields.some(
+            (field) => field.name === name && ['text', 'slug', 'textarea'].includes(field.type),
+          )
+        : false,
+    );
+  };
 
   const queries = useQueries({
-    queries: definitions.map((_, index) => ({
-      queryKey: ['cms', 'palette', targets[index]?.collection ?? ''],
-      enabled: Boolean(targets[index]),
-      // No stale window: a component created since the panel opened must appear
-      // next time the editor mounts, not up to half a minute later.
-      staleTime: 0,
-      queryFn: () => client.list(targets[index]!.collection, { size: 100, depth: 0 }),
-    })),
+    queries: definitions.map((_, index) => {
+      const target = targets[index];
+      const field = target && term ? searchFieldOf(target.collection) : undefined;
+      return {
+        queryKey: ['cms', 'palette', target?.collection ?? '', field ? term : ''],
+        enabled: Boolean(target),
+        // No stale window: a component created since the panel opened must appear
+        // next time the editor mounts, not up to half a minute later.
+        staleTime: 0,
+        queryFn: () =>
+          client.list(
+            target!.collection,
+            field
+              ? { size: 200, depth: 0, filter: { [field]: { iContains: term } } }
+              : { size: 200, depth: 0 },
+          ),
+      };
+    }),
   });
 
   return paletteEntries(
@@ -1044,7 +1073,9 @@ function VisualEditor({
   const rows = target?.rows ?? [];
   // Nothing selected: the palette offers the page's own block types.
   const definitions = target?.field.blocks ?? topDefinitions;
-  const palette = usePalette(definitions);
+  const palette = usePalette(definitions, paletteFilter);
+  // Server-side when the target collection has a searchable title field; the
+  // label pass also covers the fallback fetch and any label/title mismatch.
   const paletteBusca = paletteFilter.trim().toLowerCase();
   const paletteVisivel = paletteBusca
     ? palette.filter((entry) => entry.label.toLowerCase().includes(paletteBusca))

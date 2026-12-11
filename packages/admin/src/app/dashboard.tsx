@@ -117,6 +117,7 @@ export function DashboardPage({
   const readable = schema.collections.filter(
     (collection) => schema.permissions[collection.slug]?.read !== false,
   );
+  const widgets = [...WIDGET_REGISTRY.values()];
 
   const counts = useQuery({
     queryKey: ['cms', 'dashboard-counts', readable.map((item) => item.slug)],
@@ -174,7 +175,13 @@ export function DashboardPage({
 
       <div className="grid gap-4 lg:grid-cols-2">
         <ErrorBoundary label={t.recent}>
-          <Panel title={t.recent} flush>
+          {/* No widgets registered, the recent list takes the full row instead of
+              sitting in an empty half of the grid. */}
+          <Panel
+            title={t.recent}
+            flush
+            {...(widgets.length === 0 ? { className: 'lg:col-span-2' } : {})}
+          >
             <QueryBoundary
               query={recent}
               label={t.recent}
@@ -188,7 +195,7 @@ export function DashboardPage({
         </ErrorBoundary>
 
         {/* An extension's widget brings its own heading: an untitled card around it. */}
-        {[...WIDGET_REGISTRY.values()].map(({ id, component: Widget }) => (
+        {widgets.map(({ id, component: Widget }) => (
           <ErrorBoundary key={id} label={id}>
             <section className="agora-surface agora-rise rounded-lg border border-border p-4 text-[13px] text-fg-2">
               <Widget />

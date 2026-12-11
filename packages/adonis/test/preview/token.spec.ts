@@ -56,8 +56,9 @@ describe('GET preview token handler', () => {
     const kit = await createTestCms({ config: withPreview });
     try {
       const cms = createCms({ config: withPreview, client: kit.client, user: { id: 'u1' } });
+      const post = await cms.collection('posts').create({ title: 'Preview me' });
       const response = await handlePreviewToken(cms, {
-        params: { slug: 'posts', id: 'p1' },
+        params: { slug: 'posts', id: String(post.id) },
         query: {},
         body: undefined,
       });
@@ -67,7 +68,7 @@ describe('GET preview token handler', () => {
       expect(body.expiresIn).toBe(60);
       expect(verifyPreviewToken(body.token, 's3cret')).toMatchObject({
         collection: 'posts',
-        documentId: 'p1',
+        documentId: String(post.id),
         userId: 'u1',
         tenant: null,
       });
