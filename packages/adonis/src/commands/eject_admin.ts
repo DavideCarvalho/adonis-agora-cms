@@ -54,7 +54,7 @@ embedded bundle.
 \`\`\`bash
 npm install
 npm install -D vite @vitejs/plugin-react @tailwindcss/vite
-npm install react react-dom @tanstack/react-query @tiptap/react @tiptap/starter-kit @tiptap/extension-image @dnd-kit/core @dnd-kit/sortable @dnd-kit/utilities lucide-react @base-ui/react clsx tailwind-merge class-variance-authority @adonis-agora/filter-client tw-animate-css
+npm install react react-dom @tanstack/react-query @tiptap/react @tiptap/starter-kit @tiptap/extension-image @dnd-kit/core @dnd-kit/sortable @dnd-kit/utilities lucide-react @base-ui/react clsx tailwind-merge class-variance-authority @adonis-agora/filter-client tw-animate-css @fontsource/sora @fontsource/jetbrains-mono
 \`\`\`
 
 ## Develop and build

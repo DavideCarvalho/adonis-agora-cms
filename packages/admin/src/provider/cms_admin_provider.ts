@@ -95,6 +95,7 @@ export default class CmsAdminProvider {
   constructor(protected app: ApplicationService) {}
 
   private devServer: DevServerLike | null = null;
+  private devServerPromise: Promise<DevServerLike | null> | null = null;
 
   async boot(): Promise<void> {
     const config = this.app.config.get('cms') as { admin?: { path?: string } } | undefined;
@@ -107,27 +108,9 @@ export default class CmsAdminProvider {
       : new URL('../spa/', import.meta.url);
 
     // Ejected + development: mount the project's own Vite (middleware mode) so edits
-    // to the copied sources hot-refresh. Any failure falls back to the static build
-    // or the embedded bundle — the panel must never be down over a dev convenience.
-    if (this.app.inDev && ejected.hasProject) {
-      try {
-        const vite = (await import('vite')) as unknown as {
-          createServer: (options: Record<string, unknown>) => Promise<DevServerLike>;
-        };
-        this.devServer = await vite.createServer({
-          root: ejected.project,
-          logLevel: 'warn',
-          appType: 'spa',
-          server: { middlewareMode: true },
-        });
-      } catch (error) {
-        console.warn(
-          '[cms-admin] ejected admin dev server unavailable, serving the build instead:',
-          error instanceof Error ? error.message : error,
-        );
-        this.devServer = null;
-      }
-    }
+    // to the copied sources hot-refresh. Creation starts on the FIRST panel request
+    // (see ensureDevServer below), never at boot: a Vite server keeps watchers alive,
+    // so spawning one during boot hangs every ace command's exit in an ejected app.
 
     const router = (await this.app.container.make('router')) as RouterLike;
     const container = this.app.container as unknown as ContainerLike;
@@ -188,12 +171,20 @@ export default class CmsAdminProvider {
       const relative = url.startsWith(basePath) ? url.slice(basePath.length) : url;
       const file = relative === '' || relative === '/' ? '/index.html' : relative;
 
-      if (this.devServer) {
+      const devServer =
+        this.devServer ??
+        (ejected.hasProject && this.app.inDev
+          ? await Promise.race([
+              this.ensureDevServer(ejected.project),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+            ])
+          : null);
+      if (devServer) {
         if (file === '/index.html') {
           if (!(await gate(context))) return;
           const raw = await readFile(join(ejected.project, 'index.html'), 'utf8').catch(() => null);
           if (raw) {
-            const transformed = await this.devServer.transformIndexHtml(url, raw).catch(() => raw);
+            const transformed = await devServer.transformIndexHtml(url, raw).catch(() => raw);
             sendPage(ctx, await page(context, transformed));
             return;
           }
@@ -202,7 +193,7 @@ export default class CmsAdminProvider {
         const nodeRes = (ctx.response as unknown as { response?: unknown }).response;
         if (nodeReq && nodeRes) {
           await new Promise<void>((resolve) => {
-            this.devServer?.middlewares.handle(nodeReq, nodeRes, () => resolve());
+            devServer.middlewares.handle(nodeReq, nodeRes, () => resolve());
           });
           return;
         }
@@ -235,9 +226,38 @@ export default class CmsAdminProvider {
     router.get(`${basePath}/*`, serve);
   }
 
+  /** Starts the ejected project's Vite on first use; never called from boot. */
+  private ensureDevServer(project: string): Promise<DevServerLike | null> {
+    if (!this.devServerPromise) {
+      this.devServerPromise = (async (): Promise<DevServerLike | null> => {
+        try {
+          const vite = (await import('vite')) as unknown as {
+            createServer: (options: Record<string, unknown>) => Promise<DevServerLike>;
+          };
+          this.devServer = await vite.createServer({
+            root: project,
+            logLevel: 'warn',
+            appType: 'spa',
+            server: { middlewareMode: true },
+          });
+        } catch (error) {
+          console.warn(
+            '[cms-admin] ejected admin dev server unavailable, serving the build instead:',
+            error instanceof Error ? error.message : error,
+          );
+          this.devServer = null;
+        }
+        return this.devServer;
+      })();
+    }
+    return this.devServerPromise;
+  }
+
   async shutdown(): Promise<void> {
+    await this.devServerPromise?.catch(() => null);
     await this.devServer?.close().catch(() => undefined);
     this.devServer = null;
+    this.devServerPromise = null;
   }
 }
 
