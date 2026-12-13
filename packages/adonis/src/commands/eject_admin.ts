@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BaseCommand, flags } from '@adonisjs/core/ace';
 import type { CommandOptions } from '@adonisjs/core/types/ace';
@@ -54,7 +54,7 @@ embedded bundle.
 \`\`\`bash
 npm install
 npm install -D vite @vitejs/plugin-react @tailwindcss/vite
-npm install react react-dom @tanstack/react-query @tiptap/react @tiptap/starter-kit @tiptap/extension-image @dnd-kit/core @dnd-kit/sortable @dnd-kit/utilities lucide-react @base-ui/react clsx tailwind-merge class-variance-authority @adonis-agora/filter-client
+npm install react react-dom @tanstack/react-query @tiptap/react @tiptap/starter-kit @tiptap/extension-image @dnd-kit/core @dnd-kit/sortable @dnd-kit/utilities lucide-react @base-ui/react clsx tailwind-merge class-variance-authority @adonis-agora/filter-client tw-animate-css
 \`\`\`
 
 ## Develop and build
@@ -142,7 +142,7 @@ export async function ejectAdminScaffold(options: {
     skipped,
     force,
   );
-  await copyTree(options.reactSrcDir, join(root, 'react'), appRoot, created, skipped, force);
+  await copyTree(options.reactSrcDir, join(root, 'react/src'), appRoot, created, skipped, force);
 
   const glue: Record<string, string> = {
     'entry.tsx': ENTRY,
@@ -180,14 +180,18 @@ export default class CmsEjectAdmin extends BaseCommand {
     let reactSrcDir: string;
     try {
       const requireFrom = createRequire(join(appRoot, 'package.json'));
-      adminSrcDir = join(
-        dirname(requireFrom.resolve('@adonis-agora/cms-admin/package.json')),
-        'src',
-      );
-      reactSrcDir = join(
-        dirname(requireFrom.resolve('@adonis-agora/cms-react/package.json')),
-        'src',
-      );
+      // Packages rarely export `./package.json`; fall back to the main entry's
+      // directory (dist/.. is the package root) when the subpath is refused.
+      const packageDir = (name: string): string => {
+        try {
+          return dirname(requireFrom.resolve(`${name}/package.json`));
+        } catch {
+          const main = dirname(requireFrom.resolve(name));
+          return basename(main) === 'dist' ? dirname(main) : main;
+        }
+      };
+      adminSrcDir = join(packageDir('@adonis-agora/cms-admin'), 'src');
+      reactSrcDir = join(packageDir('@adonis-agora/cms-react'), 'src');
     } catch {
       this.logger.error(
         'cms:eject-admin needs @adonis-agora/cms-admin and @adonis-agora/cms-react installed. Install them first, then run the command again.',

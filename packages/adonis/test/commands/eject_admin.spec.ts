@@ -44,7 +44,7 @@ describe('cms:eject-admin scaffold', () => {
     expect(result.created).toContain('resources/js/admin/vite.config.ts');
     expect(result.created).toContain('resources/js/admin/index.html');
     expect(result.created).toContain('resources/js/admin/app/main.tsx');
-    expect(result.created).toContain('resources/js/admin/react/preview.ts');
+    expect(result.created).toContain('resources/js/admin/react/src/preview.ts');
     // Specs don't ship into the app copy.
     expect(existsSync(join(root, 'app/main.spec.ts'))).toBe(false);
 
