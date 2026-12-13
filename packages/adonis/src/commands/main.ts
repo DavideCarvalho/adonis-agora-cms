@@ -1506,6 +1506,26 @@ const COMMANDS: CommandMetaData[] = [
     options: { startApp: true },
     filePath: 'status.js',
   },
+  {
+    commandName: 'cms:eject-admin',
+    description: 'Eject the admin panel source into resources/js/admin to customize it',
+    help: '',
+    namespace: 'cms',
+    aliases: [],
+    flags: [
+      {
+        name: 'force',
+        flagName: 'force',
+        type: 'boolean',
+        required: false,
+        description: 'Overwrite existing files',
+        alias: 'f',
+      },
+    ],
+    args: [],
+    options: { startApp: true },
+    filePath: 'eject_admin.js',
+  },
   // The content commands (`cms:collections:*`, `cms:documents:*`, `cms:versions:*`,
   // `cms:globals:*`) live in content.js. A test checks this list against the classes.
   ...CONTENT_COMMANDS,

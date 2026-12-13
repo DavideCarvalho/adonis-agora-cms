@@ -1,5 +1,13 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CONFIG_ELEMENT_ID, injectDataBlock, panelShellAction } from './cms_admin_provider.js';
+import {
+  CONFIG_ELEMENT_ID,
+  ejectedAdminDirs,
+  injectDataBlock,
+  panelShellAction,
+} from './cms_admin_provider.js';
 
 const read = (html: string) =>
   JSON.parse(new RegExp(`id="${CONFIG_ELEMENT_ID}">(.*?)</script>`).exec(html)?.[1] ?? 'null');
@@ -59,5 +67,34 @@ describe('panelShellAction', () => {
       status: 403,
       message: 'Forbidden: you may not open the CMS panel.',
     });
+  });
+});
+
+describe('ejectedAdminDirs', () => {
+  it('reports no ejected project in a bare app root', async () => {
+    const appRoot = await mkdtemp(join(tmpdir(), 'cms-naked-app-'));
+    try {
+      expect(ejectedAdminDirs(appRoot)).toEqual({
+        project: join(appRoot, 'resources/js/admin'),
+        dist: join(appRoot, 'resources/js/admin/dist'),
+        hasProject: false,
+        hasBuild: false,
+      });
+    } finally {
+      await rm(appRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('detects the project and its build when present', async () => {
+    const appRoot = await mkdtemp(join(tmpdir(), 'cms-ejected-app-'));
+    try {
+      const project = join(appRoot, 'resources/js/admin');
+      await mkdir(join(project, 'dist'), { recursive: true });
+      await writeFile(join(project, 'vite.config.ts'), 'export default {};\n');
+      await writeFile(join(project, 'dist/index.html'), '<html></html>\n');
+      expect(ejectedAdminDirs(appRoot)).toMatchObject({ hasProject: true, hasBuild: true });
+    } finally {
+      await rm(appRoot, { recursive: true, force: true });
+    }
   });
 });

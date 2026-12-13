@@ -1,7 +1,7 @@
 {
   "name": "@adonis-agora/cms-admin",
   "version": "0.7.3",
-  "description": "Admin SPA for @adonis-agora/cms — schema-driven list and edit views, TanStack Query, atomic UI. Ships embedded in a thin AdonisJS provider. Part of the Agora ecosystem.",
+  "description": "Admin SPA for @adonis-agora/cms \u2014 schema-driven list and edit views, TanStack Query, atomic UI. Ships embedded in a thin AdonisJS provider. Part of the Agora ecosystem.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/DavideCarvalho/adonis-agora-cms.git",
@@ -22,12 +22,18 @@
       "types": "./dist/provider/cms_admin_provider.d.ts",
       "import": "./dist/provider/cms_admin_provider.js",
       "default": "./dist/provider/cms_admin_provider.js"
+    },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "import": "./dist/vite.js",
+      "default": "./dist/vite.js"
     }
   },
   "files": [
     "dist/",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "src/"
   ],
   "sideEffects": [
     "*.css",

@@ -73,6 +73,30 @@ The React SPA (`@adonis-agora/cms-react` + `@adonis-agora/cms-admin`) consumes t
 The bundle strategy is decided in the spec: prebuilt SPA by default, `cms:eject-admin` for an
 app-owned Vite build with Fast Refresh and custom field components.
 
+## Bring your own front
+
+The embedded panel is the default, not a cage. Two supported ways out:
+
+**Eject the panel** — `node ace cms:eject-admin` copies the admin and cms-react sources into
+`resources/js/admin/` (with an entry, its own Vite config using the `cmsAdmin()` plugin from
+`@adonis-agora/cms-admin/vite`, and a README listing the build dependencies to install). From
+then on the admin provider serves this project's build in production and mounts its Vite dev
+server (Fast Refresh) in development instead of the embedded bundle; without the folder, nothing
+changes. Re-running the command refreshes the copy and keeps your edits unless `--force` is
+passed. Field components register the same way as built-ins —
+`registerField('color', ColorInput)` from `@adonis-agora/cms-react` in your entry — and custom
+views/widgets ride the panel's existing extension registries.
+
+**Build a front from scratch** — everything the panel renders comes from public surfaces:
+`GET /api/cms/schema` (collections, fields, evaluated permissions), the REST collection routes
+(typed by `AdminClient` from `@adonis-agora/cms-react`), and the Local API on the server. A
+bespoke editor for one site is usually a page in the app itself: load the documents with the
+Local API as the signed-in user, render simple forms, and save back through the same API — the
+access rules, validation and hooks apply either way. For live preview outside the panel, the
+site listens for `cms:preview` postMessages and marks editable regions with `data-cms-field` /
+`data-cms-block` (see Live Preview); the panel injects its bridge into same-origin preview
+iframes automatically.
+
 ## Conditional fields
 
 `admin.condition` is a function, so it never reaches the browser. For the panel use data instead:

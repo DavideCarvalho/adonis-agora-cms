@@ -1,7 +1,7 @@
 {
   "name": "@adonis-agora/cms-react",
   "version": "0.5.0",
-  "description": "React building blocks for @adonis-agora/cms — API client, TanStack Query hooks, the field registry and atomic UI primitives. Compose your own dashboard or use @adonis-agora/cms-admin. Part of the Agora ecosystem.",
+  "description": "React building blocks for @adonis-agora/cms \u2014 API client, TanStack Query hooks, the field registry and atomic UI primitives. Compose your own dashboard or use @adonis-agora/cms-admin. Part of the Agora ecosystem.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/DavideCarvalho/adonis-agora-cms.git",
@@ -47,7 +47,8 @@
   "files": [
     "dist/",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "src/"
   ],
   "sideEffects": false,
   "scripts": {

@@ -1,4 +1,7 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { ApplicationService } from '@adonisjs/core/types';
 
 /** The `createCmsConsole` value `@adonis-agora/cms` binds at `'cms.console'`, read structurally. */
@@ -59,13 +62,72 @@ type ContextLike = {
  * console `@adonis-agora/cms` binds at `'cms.console'`), and every `index.html` carries a JSON data
  * block (`#cms-config`) with the console switcher, ⌘K search, the signed-in viewer and the sign-out.
  */
+/**
+ * An ejected panel (`node ace cms:eject-admin`) lives at `resources/js/admin` in the
+ * app: its `dist/` is served in production, and in development its own Vite server
+ * runs in middleware mode under the admin path (Fast Refresh included). Without an
+ * ejected project, the embedded prebuilt SPA serves as always.
+ */
+type DevServerLike = {
+  middlewares: { handle: (req: unknown, res: unknown, next: () => void) => void };
+  transformIndexHtml: (url: string, html: string) => Promise<string>;
+  close: () => Promise<void>;
+};
+
+export function ejectedAdminDirs(appRoot: string): {
+  project: string;
+  dist: string;
+  hasProject: boolean;
+  hasBuild: boolean;
+} {
+  const project = join(appRoot, 'resources/js/admin');
+  const dist = join(project, 'dist');
+  const hasProject = [
+    'vite.config.ts',
+    'vite.config.js',
+    'vite.config.mts',
+    'vite.config.mjs',
+  ].some((name) => existsSync(join(project, name)));
+  return { project, dist, hasProject, hasBuild: existsSync(join(dist, 'index.html')) };
+}
+
 export default class CmsAdminProvider {
   constructor(protected app: ApplicationService) {}
+
+  private devServer: DevServerLike | null = null;
 
   async boot(): Promise<void> {
     const config = this.app.config.get('cms') as { admin?: { path?: string } } | undefined;
     const basePath = (config?.admin?.path ?? '/admin').replace(/\/$/, '') || '/admin';
-    const root = new URL('../spa/', import.meta.url);
+    const appRootPath =
+      this.app.appRoot instanceof URL ? fileURLToPath(this.app.appRoot) : String(this.app.appRoot);
+    const ejected = ejectedAdminDirs(appRootPath);
+    const root = ejected.hasBuild
+      ? pathToFileURL(`${ejected.dist}/`)
+      : new URL('../spa/', import.meta.url);
+
+    // Ejected + development: mount the project's own Vite (middleware mode) so edits
+    // to the copied sources hot-refresh. Any failure falls back to the static build
+    // or the embedded bundle — the panel must never be down over a dev convenience.
+    if (this.app.inDev && ejected.hasProject) {
+      try {
+        const vite = (await import('vite')) as unknown as {
+          createServer: (options: Record<string, unknown>) => Promise<DevServerLike>;
+        };
+        this.devServer = await vite.createServer({
+          root: ejected.project,
+          logLevel: 'warn',
+          appType: 'spa',
+          server: { middlewareMode: true },
+        });
+      } catch (error) {
+        console.warn(
+          '[cms-admin] ejected admin dev server unavailable, serving the build instead:',
+          error instanceof Error ? error.message : error,
+        );
+        this.devServer = null;
+      }
+    }
 
     const router = (await this.app.container.make('router')) as RouterLike;
     const container = this.app.container as unknown as ContainerLike;
@@ -126,6 +188,26 @@ export default class CmsAdminProvider {
       const relative = url.startsWith(basePath) ? url.slice(basePath.length) : url;
       const file = relative === '' || relative === '/' ? '/index.html' : relative;
 
+      if (this.devServer) {
+        if (file === '/index.html') {
+          if (!(await gate(context))) return;
+          const raw = await readFile(join(ejected.project, 'index.html'), 'utf8').catch(() => null);
+          if (raw) {
+            const transformed = await this.devServer.transformIndexHtml(url, raw).catch(() => raw);
+            sendPage(ctx, await page(context, transformed));
+            return;
+          }
+        }
+        const nodeReq = (ctx.request as unknown as { raw?: unknown }).raw;
+        const nodeRes = (ctx.response as unknown as { response?: unknown }).response;
+        if (nodeReq && nodeRes) {
+          await new Promise<void>((resolve) => {
+            this.devServer?.middlewares.handle(nodeReq, nodeRes, () => resolve());
+          });
+          return;
+        }
+      }
+
       const body = await readSpaFile(root, file, basePath);
       if (!body) {
         const html = await readSpaFile(root, '/index.html', basePath);
@@ -151,6 +233,11 @@ export default class CmsAdminProvider {
 
     router.get(basePath, serve);
     router.get(`${basePath}/*`, serve);
+  }
+
+  async shutdown(): Promise<void> {
+    await this.devServer?.close().catch(() => undefined);
+    this.devServer = null;
   }
 }
 
