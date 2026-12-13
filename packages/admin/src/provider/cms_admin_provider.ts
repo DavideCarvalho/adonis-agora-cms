@@ -189,7 +189,9 @@ export default class CmsAdminProvider {
             return;
           }
         }
-        const nodeReq = (ctx.request as unknown as { raw?: unknown }).raw;
+        const nodeReq =
+          (ctx.request as unknown as { request?: unknown }).request ??
+          (ctx.request as unknown as { raw?: unknown }).raw;
         const nodeRes = (ctx.response as unknown as { response?: unknown }).response;
         if (nodeReq && nodeRes) {
           await new Promise<void>((resolve) => {
