@@ -69,6 +69,19 @@ npx vite build
 
 Re-running \`node ace cms:eject-admin\` refreshes the copy; use \`--force\` to
 overwrite your edits.
+
+Two app-side adjustments so the host app's own build ignores this project:
+
+1. Point your app \`tsconfig.json\` \`include\` at your app folders
+   (\`app/**\`, \`config/**\`, \`start/**\`, ...) instead of \`**/*\` — this
+   project builds separately, under different compiler settings. (An
+   \`exclude\` entry alone breaks the assembler build in Adonis v7.)
+2. In production the provider looks for the build at
+   \`resources/js/admin/dist\` under the app root it runs from — add
+   \`resources/js/admin/dist/**\` to \`metaFiles\` in \`adonisrc.ts\` so
+   \`node ace build\` copies it into the built output, and run this
+   project's \`vite build\` before \`ace build\`.
+   gitignore \`resources/js/admin/dist/\` — it is a build artifact.
 `;
 
 export type EjectAdminResult = {
