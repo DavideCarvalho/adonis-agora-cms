@@ -112,26 +112,26 @@
     }
   },
   "devDependencies": {
-    "@adonis-agora/authz": "0.20.1",
-    "@adonis-agora/durable": "0.38.2",
-    "@adonis-agora/filter-client": "^1.0.0-rc.1",
-    "@adonis-agora/media": "0.28.1",
-    "@adonis-agora/telescope": "0.27.0",
-    "@adonisjs/assembler": "^8.5.0",
+    "@adonis-agora/authz": "0.20.2",
+    "@adonis-agora/durable": "0.38.3",
+    "@adonis-agora/filter-client": "^1.0.0",
+    "@adonis-agora/media": "0.28.2",
+    "@adonis-agora/telescope": "0.27.1",
+    "@adonisjs/assembler": "^8.6.2",
     "@adonisjs/bouncer": "^4.0.1",
-    "@adonisjs/core": "7.5.0",
-    "@adonisjs/lucid": "^22.4.2",
-    "@swc/core": "1.16.1",
+    "@adonisjs/core": "7.7.2",
+    "@adonisjs/lucid": "^22.5.1",
+    "@swc/core": "1.16.30",
     "@types/better-sqlite3": "^9.6.0",
-    "@types/node": "^26.4.0",
-    "better-sqlite3": "^13.0.3",
+    "@types/node": "^26.6.12",
+    "better-sqlite3": "^13.2.0",
     "knex": "^3.3.0",
     "mysql2": "^3.24.6",
     "pg": "^8.23.1",
     "reflect-metadata": "^0.2.2",
     "typescript": "^7.0.2",
-    "unplugin-swc": "1.5.11",
-    "vitest": "^5.0.5"
+    "unplugin-swc": "1.6.0",
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=20.6.0"
@@ -147,6 +147,6 @@
     "agora"
   ],
   "dependencies": {
-    "@adonis-agora/filter": "^1.0.0-rc.5"
+    "@adonis-agora/filter": "^1.0.1"
   }
 }
