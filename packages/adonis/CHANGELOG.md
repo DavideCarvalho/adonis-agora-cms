@@ -1,5 +1,11 @@
 # @adonis-agora/cms
 
+## 0.10.2
+
+### Patch Changes
+
+- [#41](https://github.com/DavideCarvalho/adonis-agora-cms/pull/41) [`fe4f543`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/fe4f54389682626b9bcfe93b36316a0507d26e8e) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - chore(deps): refresh dependency versions within patch/minor ranges.
+
 ## 0.10.1
 
 ### Patch Changes
