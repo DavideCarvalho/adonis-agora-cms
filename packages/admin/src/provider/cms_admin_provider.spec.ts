@@ -57,6 +57,12 @@ describe('panelShellAction', () => {
     expect(panelShellAction({ allowed: false, redirectTo: 'https://evil.example/' }).type).toBe(
       'deny',
     );
+    // Browsers normalize backslashes to slashes in special URLs: `/\evil.example`
+    // is protocol-relative in Location headers, so it must be refused too.
+    expect(panelShellAction({ allowed: false, redirectTo: '/\\evil.example' }).type).toBe('deny');
+    expect(panelShellAction({ allowed: false, redirectTo: '/login\r\nSet-Cookie: x=1' }).type).toBe(
+      'deny',
+    );
   });
 
   it('answers 401 unauthenticated and 403 forbidden, failing closed on no verdict', () => {

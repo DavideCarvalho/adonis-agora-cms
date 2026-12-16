@@ -257,13 +257,20 @@ describe('validateConfig — files storage', () => {
     ]);
   });
 
-  test('keeps the content root inside the app', () => {
+  test('accepts an absolute content root (persistent volume) and rejects relative escapes', () => {
     const absolute = defineConfig({
       storage: 'files',
-      files: { root: '/etc/content' },
+      files: { root: '/var/lib/site/content' },
       collections: [posts([fields.text('title')])],
     });
-    expect(validateConfig(absolute).map((error) => error.path)).toEqual(['files.root']);
+    expect(validateConfig(absolute)).toEqual([]);
+
+    const empty = defineConfig({
+      storage: 'files',
+      files: { root: '  ' },
+      collections: [posts([fields.text('title')])],
+    });
+    expect(validateConfig(empty).map((error) => error.path)).toEqual(['files.root']);
 
     const escaping = defineConfig({
       storage: 'files',

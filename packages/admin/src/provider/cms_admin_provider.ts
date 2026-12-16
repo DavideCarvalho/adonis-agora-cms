@@ -26,8 +26,17 @@ const CONTENT_TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.wasm': 'application/wasm',
   '.map': 'application/json; charset=utf-8',
 };
 
@@ -203,6 +212,14 @@ export default class CmsAdminProvider {
 
       const body = await readSpaFile(root, file, basePath);
       if (!body) {
+        // A missing asset (a stale hashed bundle, a typo) must 404 instead of
+        // returning index.html with a 200 — the browser would try to run HTML
+        // as a script or stylesheet. Extensionless paths still fall back to the
+        // shell so client-side routes survive a reload.
+        if (isAssetPath(file)) {
+          ctx.response.status(404).send('Not found');
+          return;
+        }
         const html = await readSpaFile(root, '/index.html', basePath);
         if (!html) {
           ctx.response
@@ -221,6 +238,12 @@ export default class CmsAdminProvider {
         return;
       }
       ctx.response.header('content-type', body.contentType);
+      ctx.response.header(
+        'cache-control',
+        relative.startsWith('/assets/')
+          ? 'public, max-age=31536000, immutable'
+          : 'public, max-age=0, must-revalidate',
+      );
       ctx.response.send(body.body);
     };
 
@@ -289,7 +312,19 @@ export function panelShellAction(
 }
 
 function isSameOriginPath(path: unknown): path is string {
-  return typeof path === 'string' && path.startsWith('/') && !path.startsWith('//');
+  if (typeof path !== 'string' || !path.startsWith('/') || /[\r\n\t\\]/.test(path)) return false;
+  try {
+    const base = 'http://panel.invalid';
+    return new URL(path, base).origin === base;
+  } catch {
+    return false;
+  }
+}
+
+/** A path whose last segment has a file extension (other than .html) is an asset, not a route. */
+function isAssetPath(file: string): boolean {
+  const name = file.slice(file.lastIndexOf('/') + 1);
+  return /\.[a-z0-9]+$/i.test(name) && !/\.html?$/i.test(name);
 }
 
 /** The page carries the viewer and a CSRF token: never cache it. */

@@ -214,11 +214,13 @@ function validateStorage(
 
   const root = config.files?.root;
   if (root !== undefined) {
-    if (root.trim() === '' || root.startsWith('/') || /^[A-Za-z]:[\\/]/.test(root)) {
-      errors.push(new CmsConfigError('files.root', 'must be a relative directory, like "content"'));
+    if (root.trim() === '') {
+      errors.push(new CmsConfigError('files.root', 'must be a non-empty directory path'));
     } else if (root.split(/[\\/]/).includes('..')) {
       errors.push(new CmsConfigError('files.root', 'must stay inside the app: no ".."'));
     }
+    // An absolute path is allowed so a built app (`build/` is recreated on each deploy)
+    // can keep its content in a persistent directory or mounted volume.
   }
 
   const extension = config.files?.extension;

@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import type { ApplicationService } from '@adonisjs/core/types';
 import type { CmsConfig, ResolvedStorage } from '../config/types.js';
 import { resolveStorage } from '../config/types.js';
@@ -94,6 +95,6 @@ export async function resolveStorageCliContext(
     storage,
     client,
     engine,
-    root: app.makePath(storage.root),
+    root: isAbsolute(storage.root) ? storage.root : app.makePath(storage.root),
   };
 }

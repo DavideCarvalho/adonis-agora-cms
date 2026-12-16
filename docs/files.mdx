@@ -47,6 +47,11 @@ content/_globals/site-settings.md   ← the single `site_settings` document
 content/_trash/posts/old-post.md    ← a soft-deleted document, still restorable
 ```
 
+`files.root` is relative to the app root (default `'content'`), or an absolute path. In a built app
+`build/` is recreated on every deploy, so production edits should point at a persistent directory
+or a mounted volume — for example `root: process.env.CMS_CONTENT_ROOT ?? 'content'` — or they are
+lost on the next build.
+
 The file name **is** the document id. A created document takes its name from the `slug` field, else
 from `admin.useAsTitle`, else from a `title`/`name` field — in that order — and only falls back to a
 uuid when the collection has none of those. Changing the slug field renames the file.

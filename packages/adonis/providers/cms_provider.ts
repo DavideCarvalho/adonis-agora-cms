@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import type { ApplicationService } from '@adonisjs/core/types';
 import { setCms } from '../services/main.js';
 import { resolveApiToken } from '../src/auth/api_tokens.js';
@@ -129,8 +130,14 @@ export default class CmsProvider {
       engine,
       ...(client ? { client } : {}),
       ...(resolveClient ? { resolveClient } : {}),
-      // Content lives next to the app, in a directory that is part of the repository.
-      ...(filesMode ? { root: this.app.makePath(storage.root) } : {}),
+      // Content lives next to the app, in a directory that is part of the repository —
+      // unless `files.root` is absolute, which points at a persistent directory outside
+      // the build output.
+      ...(filesMode
+        ? {
+            root: isAbsolute(storage.root) ? storage.root : this.app.makePath(storage.root),
+          }
+        : {}),
       events,
       ...(typeof integrations?.media === 'object' ? { media: integrations.media } : {}),
       ...(integrations?.observer ? { observer: integrations.observer } : {}),

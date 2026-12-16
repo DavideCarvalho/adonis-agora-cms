@@ -51,20 +51,21 @@ embedded bundle.
 
 ## Install the build dependencies (once)
 
+There is no package.json here on purpose: the project resolves its dependencies
+from your app's \`node_modules\`, so install them in the app root:
+
 \`\`\`bash
-npm install
-npm install -D vite @vitejs/plugin-react @tailwindcss/vite
-npm install react react-dom @tanstack/react-query @tanstack/charts @tiptap/react @tiptap/starter-kit @tiptap/extension-image @dnd-kit/core @dnd-kit/sortable @dnd-kit/utilities lucide-react @base-ui/react clsx tailwind-merge class-variance-authority @adonis-agora/filter-client tw-animate-css @fontsource/sora @fontsource/jetbrains-mono nuqs cmdk
+# from the app root
+npm install -D vite @vitejs/plugin-react @tailwindcss/vite @tanstack/charts @tiptap/core @tiptap/react @tiptap/starter-kit @tiptap/extension-image @dnd-kit/core @dnd-kit/sortable @dnd-kit/utilities @base-ui/react tw-animate-css @fontsource/sora @fontsource/jetbrains-mono nuqs cmdk class-variance-authority clsx @adonis-agora/filter-client
+npm install react react-dom @tanstack/react-query lucide-react tailwind-merge
 \`\`\`
 
 ## Develop and build
 
 \`\`\`bash
-# from this folder — or just run the app: the provider mounts this Vite in dev
-npx vite
-
-# production build into dist/, served by the admin provider
-npx vite build
+# from the app root
+npm run dev                     # the provider mounts this Vite in dev (Fast Refresh)
+npx vite build resources/js/admin  # production build into dist/, served by the provider
 \`\`\`
 
 Re-running \`node ace cms:eject-admin\` refreshes the copy; use \`--force\` to
