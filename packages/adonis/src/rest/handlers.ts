@@ -65,8 +65,13 @@ export async function handlePreviewToken(
     // able to read it (the draft included): without this, anyone who can guess a
     // slug can preview unpublished documents, secret or not. Unknown ids 404 here
     // instead of after the iframe loads.
+    //
+    // Only a signed-in caller may ask for the draft overlay; an anonymous caller
+    // gets the published view it is allowed to read (and a draft-only document is
+    // invisible to it). Asking for `draft: true` anonymously would throw 403.
     const known = cms.config.collections?.some((item) => item.slug === slug);
-    const doc = known ? await cms.collection(slug as never).findByID(id, { draft: true }) : null;
+    const target = known ? cms.collection(slug as never) : null;
+    const doc = target ? await target.findByID(id, cms.user ? { draft: true } : {}) : null;
     if (!doc) {
       return {
         status: 404,

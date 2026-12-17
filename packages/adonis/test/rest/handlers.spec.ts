@@ -431,4 +431,38 @@ describe('route wiring', () => {
     });
     expect(missing.status).toBe(404);
   });
+
+  test('preview-token previews a readable published document anonymously, never a draft', async () => {
+    const draftsConfig = {
+      ...repositoryConfig,
+      versions: { drafts: true },
+      admin: { livePreview: { url: '/preview', secret: 's3cret' } },
+    } as typeof repositoryConfig;
+    kit = await createTestCms({ config: draftsConfig });
+    const asUser = createCms({ config: draftsConfig, client: kit.client, user: { id: 'u1' } });
+    const asAnon = createCms({ config: draftsConfig, client: kit.client });
+
+    const published = await asUser.collection('posts').create({ title: 'Public' });
+    const draftOnly = await asUser
+      .collection('posts')
+      .create({ title: 'Still a draft' }, { draft: true });
+
+    // Open read rule: the anonymous caller may preview the published view, like any reader.
+    const publicPreview = await handlePreviewToken(asAnon, {
+      ...base,
+      params: { slug: 'posts', id: String(published.id) },
+    });
+    expect(publicPreview.status).toBe(200);
+    expect(
+      verifyPreviewToken((publicPreview.body as { token: string }).token, 's3cret'),
+    ).toMatchObject({ collection: 'posts', documentId: String(published.id), userId: null });
+
+    // A draft-only document is not readable anonymously, so no token and no existence leak.
+    const draftPreview = await handlePreviewToken(asAnon, {
+      ...base,
+      params: { slug: 'posts', id: String(draftOnly.id) },
+    });
+    expect(draftPreview.status).toBe(404);
+    expect(JSON.stringify(draftPreview.body)).not.toContain('token');
+  });
 });
