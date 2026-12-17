@@ -1,6 +1,6 @@
 {
   "name": "@adonis-agora/cms-client",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Read-only content client for a @adonis-agora/cms server — token-bound tenant, filter wire format, no Adonis dependency.",
   "repository": {
     "type": "git",
@@ -31,12 +31,12 @@
   },
   "devDependencies": {
     "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=20.6.0"
   },
   "dependencies": {
-    "@adonis-agora/filter-client": "^1.0.0-rc.1"
+    "@adonis-agora/filter-client": "^1.0.0"
   }
 }
