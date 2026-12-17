@@ -1,5 +1,69 @@
 # @adonis-agora/cms-admin
 
+## 0.8.0
+
+### Minor Changes
+
+- [#43](https://github.com/DavideCarvalho/adonis-agora-cms/pull/43) [`8c46792`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/8c4679233c4f9f45722959a990cbffff605804bc) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - The panel takes the shared Agora console `authorize` contract, and authkit identities resolve as principals.
+
+  `admin.authorize` accepts the inline-function / authorizer-class / lazy-import contract every Agora console takes, copied into `src/console/authorize.ts` (`normalizeConsoleAuthorizeResult`, `resolveConsoleAuthorize`, `authorizeByToken`, `anyAuthorize`). It gates the panel page and the console endpoints and fails closed; `@adonis-agora/authkit-client`'s `authkitDashboardAuthorize` and `@adonis-agora/authz`'s `authorizeByRoles` fit as-is. Omitted, the historical default stands (open outside production; a signed-in reader in production), and the readable-check still applies afterwards.
+
+  The admin provider now asks the console gate before serving the shell page: a same-origin `redirectTo` answers `302`, `unauthenticated` answers `401`, anything else `403` — static assets stay public, the REST access rules govern the data. An off-origin redirect is refused and denied.
+
+  `auth.authkit()` now resolves the authkit-client session identity itself (`ctx.authkit.getIdentity()` on 1.x, the authenticator on `ctx.auth` on 0.x), mapping `sub`/email/profile/`globalRoles` onto the principal `requiresRole` and `access.authz` read (`userFromAuthkitIdentity`), falling back to an `@adonisjs/auth` guard. `auth.custom(resolveUser)` is the factory for your own authentication behind the same port a plain `{ resolveUser }` object already satisfied.
+
+  See `docs/admin.mdx` (Who may open the panel) and `docs/access.mdx` (Who is asking).
+
+- [#43](https://github.com/DavideCarvalho/adonis-agora-cms/pull/43) [`b9122c0`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/b9122c0913b3d368f3b269ea7b65d1347693023a) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - `cms:eject-admin`: people can now bring their own front-end for the panel.
+
+  The command copies the admin and cms-react sources into `resources/js/admin/` in the app (entry, Vite config using the new `cmsAdmin()` plugin from `@adonis-agora/cms-admin/vite`, index.html and a README with the build dependencies), skipping existing files unless `--force`. The admin provider detects the ejected project: it serves the project's `dist/` build in production and mounts its Vite dev server in middleware mode under `admin.path` in development (Fast Refresh), falling back to the embedded bundle whenever the ejected project or its build is absent. The panel's mount wiring moved to `mountCmsAdmin()` so an ejected entry is a one-liner.
+
+  Both source trees now ship in their packages (`src/` in `files`) so the command can copy them from an installed package. Docs gain a "Bring your own front" section covering ejection and building a bespoke UI on the schema endpoint, the REST `AdminClient`, or the Local API.
+
+- [#43](https://github.com/DavideCarvalho/adonis-agora-cms/pull/43) [`7a00c9d`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/7a00c9d57cb5b22a044e5d3a8d38d83e838493ab) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - `storage: 'files'` — content as Markdown in the repository, with no database.
+
+  The same config now drives either store. `files` writes one file per document
+  (`content/<collection>/<id>.md`): every field in the YAML frontmatter, the `markdown` field in the
+  body, globals under `content/_globals/`, soft-deleted documents under `content/_trash/`. The file
+  name is the document id, taken from the `slug` field, then `admin.useAsTitle`, then `title`/`name`.
+  Lucid is not required in this mode: the provider boots without a database and skips schema sync.
+
+  The store is a new seam (`src/storage`) behind the Local API, so `access`, hooks, validation, REST
+  and the admin panel are shared code, not a second implementation — the `db` path is the same free
+  functions it always called. Two behaviors follow from the storage: `versions()` and `version()` read
+  git (the file's log and the file at a commit), and `password` fields, tenancy, scheduled publishing
+  and the built-in login are refused at boot because they have no honest file equivalent.
+
+  Also new: `fields.markdown()` and `collection(slug, { storage: { bodyField } })`; `cms:status`
+  reports the content root and document counts in either mode, and the database-only commands
+  (`cms:sync`, `cms:diff`, `cms:generate`, `cms:partitions`) explain themselves instead of failing.
+
+  See `docs/files.mdx`.
+
+### Patch Changes
+
+- [#43](https://github.com/DavideCarvalho/adonis-agora-cms/pull/43) [`ae7e680`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/ae7e680ad50595971f0eb5c5b6218d3d64323e26) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - The panel now sends `x-xsrf-token`, so saves land in an app that runs `@adonisjs/shield`.
+
+  Shield rejects a state-changing request that carries only cookies, and it answers with a redirect.
+  A browser `fetch` follows that redirect and hands back a 200 with an HTML body, so the client read
+  `null`, treated it as success, and the document was never written — silently. Every app with the
+  default Adonis stack hit this: the panel loaded, listed documents and saved nothing.
+
+  The bundle reads the app's own `XSRF-TOKEN` cookie (Shield sets it, unencrypted for exactly this)
+  and echoes it in the header Shield checks. No config on the app side; with CSRF disabled the header
+  is ignored. `docs/admin.mdx` says what a config with `enableXsrfCookie: false` needs instead.
+
+- [#43](https://github.com/DavideCarvalho/adonis-agora-cms/pull/43) [`82aca9b`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/82aca9b403518c88a2c5984f23983312083b0c50) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - Files storage: `files.root` now accepts an absolute path, so a built app (`build/` is recreated on each deploy) can keep its Markdown in a persistent directory or mounted volume instead of losing production edits on the next build; the provider and CLI resolve absolute roots as-is. Admin provider: hashed assets under `/assets/` are served with immutable cache headers, missing asset paths now 404 instead of falling back to `index.html`, common image/font/wasm content types are recognized, and the panel's same-origin redirect check rejects backslash and control-character variants (`/\host`) that browsers normalize into off-origin redirects.
+
+- [#43](https://github.com/DavideCarvalho/adonis-agora-cms/pull/43) [`48b0ae1`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/48b0ae10c358f75f869ad01f0493d1bd1ed6849e) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - A panel embedded in a sandboxed document no longer fails its list over `document.cookie`.
+
+  `csrfHeaders()` ran on every API request and read `document.cookie` unguarded: inside a sandboxed document without `allow-same-origin` that throws a `SecurityError`, so every query failed and the list page answered "failed to load" — over a header reads never needed. An unreadable jar now sends no header.
+
+  The same best-effort treatment covers the other two unguarded writes: the sidebar-state cookie and the two `localStorage.setItem` calls (saved list filters, chosen list columns), joining every other storage access in the panel, which already fell back quietly.
+- Updated dependencies [[`8c46792`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/8c4679233c4f9f45722959a990cbffff605804bc), [`c4352b8`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/c4352b873eb9ec315a763cc6d46afdcb98500aa4), [`99b4b6b`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/99b4b6b0277a41d4eecd214434a25102450f2f7a), [`b9122c0`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/b9122c0913b3d368f3b269ea7b65d1347693023a), [`a651562`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/a6515627a3bcb1d0d5da67dff9e0fadcc6da1f38), [`82aca9b`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/82aca9b403518c88a2c5984f23983312083b0c50), [`7a00c9d`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/7a00c9d57cb5b22a044e5d3a8d38d83e838493ab), [`31a07f5`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/31a07f5b26bd10eb7f774b5b1a66b0d5d6448955), [`42fc20c`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/42fc20cf562b7952f1fc95e3929dd9cadfabd5f3), [`ee77886`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/ee77886d89ae1547aee56b07edd6b32bd6e65ad9), [`9609565`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/96095654a3a01deb9ab6ecbb890dbd63ca25b392), [`847e425`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/847e42575e71c8a54edf80dd3d1fc1c56b4720d0), [`ae5eaca`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/ae5eacaf535a7b78f39f5f81ea00080dd209f9b8), [`d60a979`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/d60a979f810c677f5b5d7a27b56bfbc0454d8910), [`48b0ae1`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/48b0ae10c358f75f869ad01f0493d1bd1ed6849e)]:
+  - @adonis-agora/cms@0.11.0
+  - @adonis-agora/cms-react@0.6.0
+
 ## 0.7.4
 
 ### Patch Changes

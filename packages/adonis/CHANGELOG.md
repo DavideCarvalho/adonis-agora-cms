@@ -1,5 +1,86 @@
 # @adonis-agora/cms
 
+## 0.11.0
+
+### Minor Changes
+
+- [#43](https://github.com/DavideCarvalho/adonis-agora-cms/pull/43) [`8c46792`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/8c4679233c4f9f45722959a990cbffff605804bc) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - The panel takes the shared Agora console `authorize` contract, and authkit identities resolve as principals.
+
+  `admin.authorize` accepts the inline-function / authorizer-class / lazy-import contract every Agora console takes, copied into `src/console/authorize.ts` (`normalizeConsoleAuthorizeResult`, `resolveConsoleAuthorize`, `authorizeByToken`, `anyAuthorize`). It gates the panel page and the console endpoints and fails closed; `@adonis-agora/authkit-client`'s `authkitDashboardAuthorize` and `@adonis-agora/authz`'s `authorizeByRoles` fit as-is. Omitted, the historical default stands (open outside production; a signed-in reader in production), and the readable-check still applies afterwards.
+
+  The admin provider now asks the console gate before serving the shell page: a same-origin `redirectTo` answers `302`, `unauthenticated` answers `401`, anything else `403` — static assets stay public, the REST access rules govern the data. An off-origin redirect is refused and denied.
+
+  `auth.authkit()` now resolves the authkit-client session identity itself (`ctx.authkit.getIdentity()` on 1.x, the authenticator on `ctx.auth` on 0.x), mapping `sub`/email/profile/`globalRoles` onto the principal `requiresRole` and `access.authz` read (`userFromAuthkitIdentity`), falling back to an `@adonisjs/auth` guard. `auth.custom(resolveUser)` is the factory for your own authentication behind the same port a plain `{ resolveUser }` object already satisfied.
+
+  See `docs/admin.mdx` (Who may open the panel) and `docs/access.mdx` (Who is asking).
+
+- [#43](https://github.com/DavideCarvalho/adonis-agora-cms/pull/43) [`99b4b6b`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/99b4b6b0277a41d4eecd214434a25102450f2f7a) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - Database tenancy now isolates. `tenancy: { strategy: 'database', connection }` declared the
+  strategy, validated the resolver and compiled a tenant-free schema — but nothing ever called
+  `connection(tenant)`: the provider kept the default connection for every request, so tenants shared
+  one database with no `_tenant_id` column to filter on. The config promised isolation it did not
+  provide.
+
+  `createCms` gains `resolveClient?: (tenant) => CmsKnex`, and the db store resolves its connection
+  per scope, so `forTenant(t)` — the entry point the REST routes, the dev tools and the CLI all use —
+  answers on `connection(t)`. A null tenant keeps the default `client`. `repoContext()` follows the
+  scope it is asked from.
+
+  The provider wires this itself when the strategy is `database`, so an existing config becomes
+  isolated without changes. Two things to check before deploying:
+  - Each tenant database needs the schema: `node ace cms:sync --connection tenant_<name>`, once per
+    tenant, in addition to the default connection.
+  - Every connection must be the same engine; the engine is detected per connection for quoting, but
+    the schema spec is compiled once from the boot connection.
+
+  `row` tenancy is untouched: `_tenant_id`, `overrideAccess` still never crossing a tenant, and the
+  `_tenant_id is null` shared space when `required: false`.
+
+  See `docs/local-api.mdx` (Tenancy → Database tenancy) and `docs/deploy.mdx`.
+
+- [#43](https://github.com/DavideCarvalho/adonis-agora-cms/pull/43) [`b9122c0`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/b9122c0913b3d368f3b269ea7b65d1347693023a) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - `cms:eject-admin`: people can now bring their own front-end for the panel.
+
+  The command copies the admin and cms-react sources into `resources/js/admin/` in the app (entry, Vite config using the new `cmsAdmin()` plugin from `@adonis-agora/cms-admin/vite`, index.html and a README with the build dependencies), skipping existing files unless `--force`. The admin provider detects the ejected project: it serves the project's `dist/` build in production and mounts its Vite dev server in middleware mode under `admin.path` in development (Fast Refresh), falling back to the embedded bundle whenever the ejected project or its build is absent. The panel's mount wiring moved to `mountCmsAdmin()` so an ejected entry is a one-liner.
+
+  Both source trees now ship in their packages (`src/` in `files`) so the command can copy them from an installed package. Docs gain a "Bring your own front" section covering ejection and building a bespoke UI on the schema endpoint, the REST `AdminClient`, or the Local API.
+
+- [#43](https://github.com/DavideCarvalho/adonis-agora-cms/pull/43) [`a651562`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/a6515627a3bcb1d0d5da67dff9e0fadcc6da1f38) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - The files store guards references, caches reads, and the palette is always fresh — and searchable.
+
+  Deleting or renaming a referenced document in the `files` store used to remove/rename the file and silently break every `relation`/`upload` pointing at it (a renamed slug is a new id here, since the file name is the id). Both now refuse with a `CmsConflictError` naming the referrers and their field paths — including references nested in blocks, arrays and groups — and `{ force: true }` remains the explicit override. Self-references never block.
+
+  File reads are cached by path + mtime + size (raw text and decoded documents, cloned on the way out), so repeated finds no longer re-read and re-parse the whole collection; writes invalidate their entry and outside edits are picked up when mtime/size changes.
+
+  In the panel, the block palette refetches on every editor mount (`staleTime: 0`) so a component created elsewhere appears immediately, and gains a filter input once there are enough entries to need one; filtering searches server-side on the target collection's title field (first 200 matches), so a long component list is no longer capped by the first fetched page. The dashboard's recent list also takes the full row when no extension widgets are registered.
+
+  Security: `GET /collections/:slug/:id/preview-token` used to sign a preview token for any id without checking access, so anyone able to reach the endpoint could mint a pass to a draft by guessing its slug. Minting now requires reading the document (draft included); unknown or unreadable ids answer 404.
+
+- [#43](https://github.com/DavideCarvalho/adonis-agora-cms/pull/43) [`82aca9b`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/82aca9b403518c88a2c5984f23983312083b0c50) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - Files storage: `files.root` now accepts an absolute path, so a built app (`build/` is recreated on each deploy) can keep its Markdown in a persistent directory or mounted volume instead of losing production edits on the next build; the provider and CLI resolve absolute roots as-is. Admin provider: hashed assets under `/assets/` are served with immutable cache headers, missing asset paths now 404 instead of falling back to `index.html`, common image/font/wasm content types are recognized, and the panel's same-origin redirect check rejects backslash and control-character variants (`/\host`) that browsers normalize into off-origin redirects.
+
+- [#43](https://github.com/DavideCarvalho/adonis-agora-cms/pull/43) [`7a00c9d`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/7a00c9d57cb5b22a044e5d3a8d38d83e838493ab) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - `storage: 'files'` — content as Markdown in the repository, with no database.
+
+  The same config now drives either store. `files` writes one file per document
+  (`content/<collection>/<id>.md`): every field in the YAML frontmatter, the `markdown` field in the
+  body, globals under `content/_globals/`, soft-deleted documents under `content/_trash/`. The file
+  name is the document id, taken from the `slug` field, then `admin.useAsTitle`, then `title`/`name`.
+  Lucid is not required in this mode: the provider boots without a database and skips schema sync.
+
+  The store is a new seam (`src/storage`) behind the Local API, so `access`, hooks, validation, REST
+  and the admin panel are shared code, not a second implementation — the `db` path is the same free
+  functions it always called. Two behaviors follow from the storage: `versions()` and `version()` read
+  git (the file's log and the file at a commit), and `password` fields, tenancy, scheduled publishing
+  and the built-in login are refused at boot because they have no honest file equivalent.
+
+  Also new: `fields.markdown()` and `collection(slug, { storage: { bodyField } })`; `cms:status`
+  reports the content root and document counts in either mode, and the database-only commands
+  (`cms:sync`, `cms:diff`, `cms:generate`, `cms:partitions`) explain themselves instead of failing.
+
+  See `docs/files.mdx`.
+
+### Patch Changes
+
+- [#43](https://github.com/DavideCarvalho/adonis-agora-cms/pull/43) [`c4352b8`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/c4352b873eb9ec315a763cc6d46afdcb98500aa4) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - Docs: Adonis' bodyparser trims JSON strings by default, which eats the boundary spaces in rich text on save.
+
+  `json.trimWhitespaces` defaults to `true`, and the parser's reviver trims every string in the request body — including Tiptap text nodes, where a leading space at a mark boundary is content (`"Pensar"` + `" com mais clareza"` saved as `"Pensarcom mais clareza"`). The admin docs now spell out the one-line config (`trimWhitespaces: false` on the JSON parser) so saves round-trip intact.
+
 ## 0.10.2
 
 ### Patch Changes
