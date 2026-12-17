@@ -39,6 +39,7 @@ const CSV_TYPES = new Set([
   'textarea',
   'email',
   'slug',
+  'markdown',
   'number',
   'date',
   'select',
@@ -524,7 +525,11 @@ function SavedFilters({
   const [active, setActive] = useState('');
   const names = Object.keys(saved).sort();
   const store = (next: Record<string, SavedFilter>) => {
-    window.localStorage.setItem(savedFiltersKey(slug), JSON.stringify(next));
+    try {
+      window.localStorage.setItem(savedFiltersKey(slug), JSON.stringify(next));
+    } catch {
+      // Storage unavailable (private window, sandboxed document): keep the view in memory.
+    }
     setSaved(next);
   };
 
@@ -692,6 +697,7 @@ const BULK_TYPES = new Set([
   'text',
   'textarea',
   'email',
+  'markdown',
   'number',
   'checkbox',
   'date',

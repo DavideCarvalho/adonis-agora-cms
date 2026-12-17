@@ -2,6 +2,7 @@ import {
   closestCenter,
   DndContext,
   type DragEndEvent,
+  KeyboardSensor,
   PointerSensor,
   useSensor,
   useSensors,
@@ -9,6 +10,7 @@ import {
 import {
   arrayMove,
   SortableContext,
+  sortableKeyboardCoordinates,
   useSortable,
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
@@ -287,6 +289,9 @@ function useRowIds(count: number) {
   return [ids, setIds] as const;
 }
 
+/** Kept after the drop: without it the card snaps into place instead of sliding. */
+const SORT_TRANSITION = { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
+
 function SortableRow({
   id,
   label,
@@ -306,7 +311,7 @@ function SortableRow({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id });
+  } = useSortable({ id, transition: SORT_TRANSITION });
 
   return (
     <div
@@ -344,7 +349,10 @@ function SortableRow({
 function useSortableRows(rows: Row[], onChange: (next: Row[]) => void) {
   const [ids, setIds] = useRowIds(rows.length);
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
 
   const onDragEnd = useCallback(
     (event: DragEndEvent) => {

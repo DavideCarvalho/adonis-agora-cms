@@ -14,6 +14,7 @@ import type { TableSpec } from '../schema/types.js';
 import { latestDraftSnapshot, recordVersion } from '../versions/store.js';
 import { constraintToSql, decideAccess, existsSql, resolveEntry } from './access.js';
 import {
+  type AccessContext,
   BLOCKED_KEYS,
   buildWriteRows,
   type DocumentOptions,
@@ -1115,8 +1116,8 @@ export async function checkDocumentPassword(
   return typeof stored === 'string' && verifyPassword(password, stored);
 }
 
-async function validate(
-  ctx: RepoContext,
+export async function validate(
+  ctx: AccessContext,
   slug: string,
   data: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
@@ -1485,7 +1486,7 @@ function resolveColumnName(ctx: RepoContext, table: TableSpec, field: string): s
 /* ------------------------------------------------------------------- access */
 
 /** 401 when there is no principal, 403 when there is one and it is denied. */
-function denied(ctx: RepoContext, message: string): CmsError {
+export function denied(ctx: AccessContext, message: string): CmsError {
   return ctx.user ? new CmsForbiddenError(message) : new CmsUnauthorizedError(message);
 }
 
@@ -1509,8 +1510,8 @@ export async function assertUpdateAccess(
   if (!access.allowed) throw denied(ctx, `${action} "${slug}" ${id} is not allowed`);
 }
 
-function assertDraftAccess(
-  ctx: RepoContext,
+export function assertDraftAccess(
+  ctx: AccessContext,
   draftsEnabled: boolean,
   includeDrafts: boolean,
   overrideAccess: boolean | undefined,
@@ -1522,12 +1523,12 @@ function assertDraftAccess(
   }
 }
 
-function collectionAccess(ctx: RepoContext, slug: string) {
+export function collectionAccess(ctx: AccessContext, slug: string) {
   return (ctx.config.collections ?? []).find((item) => item.slug === slug)?.access;
 }
 
-function accessArgs(
-  ctx: RepoContext,
+export function accessArgs(
+  ctx: AccessContext,
   extra: {
     id?: string;
     data?: Record<string, unknown>;
@@ -1550,7 +1551,7 @@ function accessArgs(
  * row, collapsible or tabs sit at the top of the document, so they are walked too, and a rule on
  * the structural field covers every field in it.
  */
-export async function hiddenFields(ctx: RepoContext, slug: string): Promise<Set<string>> {
+export async function hiddenFields(ctx: AccessContext, slug: string): Promise<Set<string>> {
   const hidden = new Set<string>();
   const decisions = new Map<AccessFn, boolean>();
   const allowed = async (rule: AccessFn) => {
@@ -1678,8 +1679,8 @@ async function overlayPendingDrafts(
 
 /* -------------------------------------------------------------------- hooks */
 
-async function runHooks(
-  ctx: RepoContext,
+export async function runHooks(
+  ctx: AccessContext,
   slug: string,
   phase: 'beforeValidate' | 'beforeChange' | 'afterChange' | 'beforeDelete' | 'afterDelete',
   data: Record<string, unknown>,
@@ -1720,7 +1721,7 @@ async function runHooks(
  * PATCH semantics: plain objects merge (so a partial locale map keeps the other locales),
  * arrays and scalars replace.
  */
-function mergeDocument(
+export function mergeDocument(
   previous: Record<string, unknown>,
   patch: Record<string, unknown>,
 ): Record<string, unknown> {

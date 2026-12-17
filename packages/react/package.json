@@ -47,7 +47,8 @@
   "files": [
     "dist/",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "src/"
   ],
   "sideEffects": false,
   "scripts": {

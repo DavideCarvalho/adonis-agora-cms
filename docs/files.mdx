@@ -1,0 +1,207 @@
+---
+title: Storage — files
+description: Keep content as Markdown files in the repository instead of database rows: the entry format, how fields map to the frontmatter, drafts, trash, and history from git.
+icon: FileText
+---
+
+The CMS has two stores. `db` is the default: the schema compiles to tables and documents are rows.
+`files` turns the same config into a content directory — one Markdown file per document, committed
+with the rest of the code. No database, no migrations, no `cms:sync`.
+
+Everything above the store is shared: the same `access` rules, the same hooks, the same validation,
+the same REST routes and the same admin panel. A collection does not know which store it is on.
+
+## Turning it on
+
+```ts
+// config/cms.ts
+export default defineConfig({
+  storage: 'files',
+  files: {
+    root: 'content', // relative to the app root; the default
+    extension: 'md', // `md` (default) or `mdx`
+  },
+  collections: [
+    collection('posts', {
+      admin: { useAsTitle: 'title' },
+      versions: { drafts: true },
+      fields: [
+        fields.text('title', { required: true }),
+        fields.slug('slug', { from: 'title', unique: true }),
+        fields.markdown('body'),
+        fields.date('publishedAt'),
+      ],
+    }),
+  ],
+});
+```
+
+Lucid is not required in this mode — the provider boots without `lucid.db` — so a marketing site,
+a blog or a docs site can install the CMS without a database at all.
+
+## Where the content lives
+
+```
+content/posts/hello-world.md        ← collection `posts`, document `hello-world`
+content/_globals/site-settings.md   ← the single `site_settings` document
+content/_trash/posts/old-post.md    ← a soft-deleted document, still restorable
+```
+
+`files.root` is relative to the app root (default `'content'`), or an absolute path. In a built app
+`build/` is recreated on every deploy, so production edits should point at a persistent directory
+or a mounted volume — for example `root: process.env.CMS_CONTENT_ROOT ?? 'content'` — or they are
+lost on the next build.
+
+The file name **is** the document id. A created document takes its name from the `slug` field, else
+from `admin.useAsTitle`, else from a `title`/`name` field — in that order — and only falls back to a
+uuid when the collection has none of those. Changing the slug field renames the file.
+
+## The entry format
+
+```md
+---
+_status: published
+title: Hello, world
+slug: hello-world
+publishedAt: '2026-01-15T10:00:00.000Z'
+tags:
+  - label: adonis
+---
+
+The first post.
+```
+
+- Every field except the body field goes to the frontmatter, as plain YAML. Arrays, groups and
+  blocks are YAML sequences and mappings, so structured content stays readable and diffable.
+- The body field becomes the Markdown body. `fields.markdown()` is the field type for it; a
+  collection with no `markdown` field simply has no body.
+- `_status` is the workflow column. Drafts are hidden from reads unless the caller asks for them
+  (`{ draft: true }`), exactly like the `db` store.
+- `createdAt`/`updatedAt` come from the file system, so they are not written to the file.
+- Row ids of `array`/`blocks` rows are not written; the store generates them on read. A hand-edited
+  file therefore stays clean, and git carries the real history.
+
+| Field                                        | Where it goes                                  |
+| -------------------------------------------- | ---------------------------------------------- |
+| `markdown`                                   | the body (the first one, or `storage.bodyField`) |
+| `text`, `slug`, `select`, `date`, numbers, `checkbox` | a scalar in the frontmatter           |
+| `array`, `blocks`, `group`                   | nested YAML, ids left out                      |
+| `json`, `richText`                           | the value, as YAML                             |
+| `relation`, `upload`                         | the related id, as a string or a list          |
+| `join`                                       | nothing: it is computed on read                |
+
+### Choosing the body field
+
+The first `markdown` field is the body. To use another one, name it:
+
+```ts
+collection('posts', {
+  storage: { bodyField: 'intro' }, // per collection
+  fields: [fields.text('title'), fields.markdown('intro'), fields.markdown('notes')],
+});
+```
+
+`files.bodyField` sets the default for every collection. The named field must be `markdown`,
+`textarea` or `code` — anything else is a config error at boot.
+
+## Querying
+
+`find()` takes the same `where`, `sort`, `limit` and `page` the `db` store does, with the same
+operators, applied in memory. Two details follow from that:
+
+- The operator names are the lower-case ones the Local API takes (`equals`, `icontains`,
+  `starts_with`); the camelCase forms are the REST wire aliases and are normalized before they get
+  here.
+- `icontains` is case-insensitive by definition. Plain `contains` compiles to SQL `like` on the
+  `db` store, whose casing is the engine's — so the `files` store matches case-sensitively, and a
+  test that depends on the casing of `contains` is depending on the engine, not on the CMS.
+
+## Deleting and restoring
+
+`delete()` removes the file. A collection with `softDelete: true` moves it to `_trash/<collection>/`
+instead, and `restore()` puts it back; `{ force: true }` always removes for real.
+
+Deleting — and renaming, since the file name is the id — a document that other documents point at
+through a `relation` or `upload` field is refused with a conflict naming the referrers
+(`pages/home (layout[1].referencia)`), instead of silently breaking those references on the public
+site. `{ force: true }` overrides, for both delete and a slug-changing update. References inside
+blocks, arrays and groups are found too; a document referencing itself never blocks itself.
+
+Reads are cached by file path + mtime + size (contents and decoded documents), so repeated
+finds/lists don't re-read and re-parse every file. Writes invalidate their entry, and an edit made
+outside the CMS is picked up on the next read when its mtime or size changes.
+
+## History is git
+
+There is no version table, and none is needed: the entry is a file and the repository already keeps
+every state of it.
+
+```ts
+const { docs } = await cms.collection('posts').versions('hello-world');
+// [{ version: 2, createdBy: 'Davi', createdAt: …, isLatest: true }, …]
+
+const first = await cms.collection('posts').version('hello-world', 1);
+// { …, snapshot: { body: 'The first post.', … } }
+```
+
+`versions()` reads the file's log (`--follow`, so a slug change keeps the history together) and
+`version()` reads the file at that commit. `restoreVersion()` writes the snapshot back.
+`discardDraft()` checks the file out from `HEAD`.
+
+Set `files.git: false` to turn this off; `versions()` then answers an empty history instead of
+failing, which is what a project without a work tree gets anyway.
+
+## What needs the `db` store
+
+A few features have no honest file equivalent, and the config refuses them at boot rather than
+failing at runtime:
+
+| Feature                   | Why                                                                       |
+| ------------------------- | ------------------------------------------------------------------------- |
+| `password` fields         | the hash would be committed to git, forever                               |
+| `tenancy` (row/database)  | there is no tenant column in a file                                       |
+| Scheduled publishing      | a timer writing a file is a repository change nobody asked for            |
+| Editing locks             | there is no lock server; the `files` store keeps an in-memory advisory one |
+| API tokens, built-in login | both are tables                                                          |
+
+`cms:sync`, `cms:diff`, `cms:generate` and `cms:partitions` are database commands; they say so and
+stop instead of pretending to run.
+
+## The command
+
+```bash
+node ace cms:status
+```
+
+```
+storage: files (Markdown in the repository, no database)
+root: content (/app/content)
+extension: .md
+history: git
+
+  posts: 12
+  site_settings: 1
+```
+
+## Testing
+
+`createTestFilesCms` gives a suite its own temporary content directory, the way `createTestCms` gives
+it an in-memory database:
+
+```ts
+import { createTestFilesCms } from '@adonis-agora/cms/testing';
+
+const kit = await createTestFilesCms({ config });
+await kit.cms.collection('posts').create({ title: 'Hello' });
+
+// the file is the assertion
+expect(await readFile(join(kit.root, 'posts', 'hello.md'), 'utf8')).toContain('title: Hello');
+
+kit.actAs(null); // rebuilds the instance for another principal
+await kit.destroy();
+```
+
+## Editing locally
+
+The dashboard is the same admin panel. `node ace serve --hmr` and open `/admin`: a save writes the
+file. Those changes are ordinary working-tree changes — commit and push them like any other edit.

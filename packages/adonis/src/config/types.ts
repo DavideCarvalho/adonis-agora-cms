@@ -1,3 +1,4 @@
+import type { ConsoleAuthorize } from '../console/authorize.js';
 import type { SignOutOption, ViewerHook } from '../console/shell.js';
 import type { CmsAuthAdapter } from '../integrations/authkit.js';
 import type { CmsAdapter } from '../integrations/container.js';
@@ -192,6 +193,19 @@ export type RichTextField = FieldCommon & {
   blocks?: readonly BlockDefinition[];
 };
 
+/**
+ * Markdown source, held as a string.
+ *
+ * Unlike `richText`, which stores an editor document as JSON, the value *is* the Markdown. That is
+ * what lets the `files` storage put it in the file body instead of the frontmatter, and it is why
+ * the SQL column is `text`: the same field type reads and writes the same in both storages.
+ */
+export type MarkdownField = FieldCommon & {
+  type: 'markdown';
+  /** Editor id; defaults to the bundled Markdown editor. */
+  editor?: string;
+};
+
 export type RelationField = FieldCommon & {
   type: 'relation';
   relationTo: string | readonly string[];
@@ -277,6 +291,7 @@ export type FieldConfig =
   | CodeField
   | SlugField
   | RichTextField
+  | MarkdownField
   | RelationField
   | UploadField
   | ArrayField
@@ -382,6 +397,17 @@ export type CollectionAdmin = {
   livePreview?: boolean | { url?: string };
 };
 
+/**
+ * Per-collection options for `storage: 'files'`. The `db` store ignores them.
+ */
+export type CollectionStorageConfig = {
+  /**
+   * Field whose value is written to the file body instead of the frontmatter. Defaults to the
+   * collection's first `markdown` field.
+   */
+  bodyField?: string;
+};
+
 export type CollectionConfigInput = {
   fields: readonly FieldConfig[];
   /** Deletes become `_deleted_at` timestamps instead of removing the row. */
@@ -392,6 +418,8 @@ export type CollectionConfigInput = {
   hooks?: CollectionHooks;
   versions?: VersionsConfig;
   timestamps?: boolean;
+  /** Where the entry's Markdown body comes from. `files` storage only. */
+  storage?: CollectionStorageConfig;
 };
 
 export type CollectionConfig = CollectionConfigInput & {
@@ -450,6 +478,20 @@ export type AdminConfig = {
    * (authkit) announces on the `agora.consoles` registry. Same-origin paths only.
    */
   signOut?: SignOutOption;
+  /**
+   * Who may open the panel — the same `authorize` contract as every Agora console: an inline
+   * function, an authorizer class (built through the container), or a lazy import. It gates the
+   * panel page itself and the console endpoints, and answers `true` / `{ allowed: false, reason }`
+   * (`401` unauthenticated, `403` forbidden) / `{ redirectTo }` (a page navigation is redirected;
+   * an API call gets a `401` carrying the target). `@adonis-agora/authkit-client`'s
+   * `authkitDashboardAuthorize`, `@adonis-agora/authz`'s `authorizeByRoles` and
+   * `authorizeByToken` fit here as-is; a throw is a `403`.
+   *
+   * Omitted: the historical default — open in development/test with an anonymous principal, and
+   * in production only a signed-in principal that may read some collection or global. The
+   * collections' `access` rules still govern what a signed-in principal may do once inside.
+   */
+  authorize?: ConsoleAuthorize;
   livePreview?: {
     /** Site URL the iframe loads, e.g. `/preview`. */
     url?: string;
@@ -543,10 +585,47 @@ export type RestConfig = {
 
 export type CmsWriteListener = (event: CmsEvent, cms: unknown) => unknown;
 
+/**
+ * Where a document lives.
+ *
+ * `db` is the default and needs Lucid: the schema compiles to tables, and content is rows.
+ * `files` is the v0 CMS model — one Markdown file per entry, versioned by git, with no database
+ * and no migrations. Everything above the store (access, hooks, validation, REST, the admin
+ * panel) behaves identically, so a collection does not have to know which one it is on.
+ */
+export type StorageKind = 'db' | 'files';
+
+export type FilesConfig = {
+  /** Folder holding one directory per collection, relative to the app root. Default `content`. */
+  root?: string;
+  /** Extension of an entry file. Default `md`. */
+  extension?: 'md' | 'mdx';
+  /**
+   * Field whose value is written to the file body instead of the frontmatter. Defaults to the
+   * collection's first `markdown` field; set it to choose another one.
+   */
+  bodyField?: string;
+  /** Read git history for `versions()`. Default `true`. */
+  git?: boolean;
+};
+
+export type ResolvedStorage = {
+  kind: StorageKind;
+  /** As configured (or `content`). The provider resolves it against the app root. */
+  root: string;
+  extension: 'md' | 'mdx';
+  bodyField: string | null;
+  git: boolean;
+};
+
 export type CmsConfigInput = {
   collections?: readonly CollectionConfig[];
   rest?: RestConfig;
   globals?: readonly GlobalConfig[];
+  /** Which store documents live in. Default `db`. */
+  storage?: StorageKind;
+  /** Options for `storage: 'files'`. */
+  files?: FilesConfig;
   db?: DbConfig;
   admin?: AdminConfig;
   localization?: LocalizationConfig;
@@ -637,6 +716,16 @@ export function resolveDbConfig(config: CmsConfig): ResolvedDbConfig {
     id: config.db?.id ?? 'uuid',
     prune: config.db?.prune ?? false,
     renames: config.db?.renames ?? {},
+  };
+}
+
+export function resolveStorage(config: CmsConfig): ResolvedStorage {
+  return {
+    kind: config.storage ?? 'db',
+    root: config.files?.root ?? 'content',
+    extension: config.files?.extension ?? 'md',
+    bodyField: config.files?.bodyField ?? null,
+    git: config.files?.git ?? true,
   };
 }
 

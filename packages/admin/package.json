@@ -22,12 +22,18 @@
       "types": "./dist/provider/cms_admin_provider.d.ts",
       "import": "./dist/provider/cms_admin_provider.js",
       "default": "./dist/provider/cms_admin_provider.js"
+    },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "import": "./dist/vite.js",
+      "default": "./dist/vite.js"
     }
   },
   "files": [
     "dist/",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "src/"
   ],
   "sideEffects": [
     "*.css",

@@ -23,6 +23,21 @@ export type RepoContext = {
   events?: CmsEventBus | undefined;
 };
 
+/**
+ * What access rules, hooks and validation need, and nothing else.
+ *
+ * `RepoContext` satisfies it structurally, so the SQL repository and the `files` store share one
+ * implementation of the rules instead of two copies that must be kept in step.
+ */
+export type AccessContext = {
+  spec: SchemaSpec;
+  config: CmsConfig;
+  user: unknown;
+  req: unknown;
+  locale: string;
+  tenant: string | null;
+};
+
 export type Row = Record<string, unknown>;
 
 export type WriteRows = {

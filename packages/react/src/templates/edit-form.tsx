@@ -2,12 +2,19 @@ import {
   closestCenter,
   DndContext,
   type DragEndEvent,
+  KeyboardSensor,
   PointerSensor,
   useSensor,
   useSensors,
 } from '@dnd-kit/core';
-import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import { useQueries } from '@tanstack/react-query';
 import {
   ArrowLeft,
   CalendarClock,
@@ -38,6 +45,7 @@ import {
 } from '../organisms/structured.js';
 import { VersionsPanel } from '../organisms/versions-panel.js';
 import { PREVIEW_BLOCK_MIME } from '../preview.js';
+import { useAdminSchema } from '../queries.js';
 import {
   blockTitle,
   fieldTitle,
@@ -47,6 +55,8 @@ import {
   resolveFieldComponent,
 } from '../registry.js';
 import type { AdminCollection, AdminDocument, AdminField, AdminPermission } from '../types.js';
+import { blocksAtPath, pathSegments } from './blocks-path.js';
+import { type PaletteEntry, paletteEntries, referenceTarget } from './palette.js';
 
 /** `false` means the write failed: the form keeps its changes marked as unsaved. */
 type WriteResult = boolean | undefined | Promise<boolean | undefined>;
@@ -343,18 +353,37 @@ export function EditForm({
     if (first) focusField(first.id);
   };
 
-  const insertBlock = (field: string, type: string, index: number) => {
+  const insertBlock = (
+    field: string,
+    type: string,
+    index: number,
+    block?: Record<string, unknown>,
+  ) => {
     const rows = getByPath(valuesRef.current, field);
     const at = Math.max(0, Math.min(index, Array.isArray(rows) ? rows.length : 0));
-    mutateRows(field, (list) => [...list.slice(0, at), { type }, ...list.slice(at)]);
+    // `block` vem antes do `type`: o tipo do bloco é o que decide o que ele é.
+    mutateRows(field, (list) => [...list.slice(0, at), { ...block, type }, ...list.slice(at)]);
     setSelected({ field, index: at });
   };
 
-  /** `layout[2].heading` -> { field: 'layout', index: 2 }; a root field clears the selection. */
+  /**
+   * `layout[2].heading` -> { field: 'layout', index: 2 }.
+   *
+   * The **deepest** index wins: `layout[0].itens[1].texto` selects the block inside the
+   * hero, not the hero. Otherwise a canvas click on a nested block would open its parent.
+   * A path with no index is a root field: it clears the selection.
+   */
   const selectFromPath = (path: string) => {
-    // Non-greedy: `layout[1].items[0].title` belongs to block 1, not to `layout[1].items` row 0.
-    const match = /^(.*?)\[(\d+)\]/.exec(path);
-    setSelected(match ? { field: match[1] as string, index: Number(match[2]) } : null);
+    // Deepest first: `layout[0].itens[3].numeros[0].valor` selects the `numeros`
+    // block, because `...itens[3]` is the block that owns that array.
+    const candidates = [...path.matchAll(/\[(\d+)\]/g)]
+      .map((match) => ({ field: path.slice(0, match.index), index: Number(match[1]) }))
+      .reverse();
+
+    const found = candidates.find((candidate) =>
+      blocksAtPath(valuesRef.current, collection.fields, candidate.field),
+    );
+    setSelected(found ?? null);
   };
 
   const visibleFields = collection.fields.filter((field) => !field.hidden);
@@ -626,12 +655,13 @@ export function EditForm({
         ) : view === 'visual' && blocksField && previewUrl ? (
           <VisualEditor
             blocksField={blocksField}
+            fields={collection.fields}
             values={values}
             previewUrl={previewUrl}
             selected={selected}
             onSelect={setSelected}
             onSelectIndex={(index) => setSelected({ field: blocksField.name, index })}
-            onSetBlock={(index, row) => setValue(`${blocksField.name}[${index}]`, row)}
+            onSetBlock={(field, index, row) => setValue(`${field}[${index}]`, row)}
             onInsert={insertBlock}
             onDelete={deleteBlock}
             onDuplicate={duplicateBlock}
@@ -809,13 +839,15 @@ const CSS_ESCAPE: ((value: string) => string) | undefined =
 
 type VisualEditorProps = {
   blocksField: AdminField;
+  /** The collection's fields: how the resolver finds blocks fields nested in a block. */
+  fields: readonly AdminField[];
   values: AdminDocument;
   previewUrl: string;
   selected: { field: string; index: number } | null;
   onSelect: (selection: { field: string; index: number } | null) => void;
   onSelectIndex: (index: number) => void;
-  onSetBlock: (index: number, row: Record<string, unknown>) => void;
-  onInsert: (field: string, type: string, index: number) => void;
+  onSetBlock: (field: string, index: number, row: Record<string, unknown>) => void;
+  onInsert: (field: string, type: string, index: number, block?: Record<string, unknown>) => void;
   onDelete: (field: string, index: number) => void;
   onDuplicate: (field: string, index: number) => void;
   onMove: (field: string, from: number, to: number) => void;
@@ -831,13 +863,51 @@ const DEVICES: { key: 'desktop' | 'tablet' | 'mobile'; width?: number; icon: Luc
   { key: 'mobile', width: 390, icon: Smartphone },
 ];
 
-function rowSummary(row: Record<string, unknown>, fields: readonly AdminField[]): string {
+function rowSummary(
+  row: Record<string, unknown>,
+  fields: readonly AdminField[],
+  /** Referenced document id -> its name, so a reference block reads as what it points at. */
+  names?: ReadonlyMap<string, string>,
+): string {
   for (const field of fields) {
     const value = row[field.name];
-    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value === 'string' && value.trim()) {
+      const texto = value.trim();
+      return field.type === 'relation' ? (names?.get(texto) ?? texto) : texto;
+    }
+
+    // Rich text is an editor document: pull its text so the outline still says what is
+    // in the block instead of showing nothing.
+    const editor = (value as { tiptap?: unknown } | null)?.tiptap;
+    const texto = typeof editor === 'object' && editor ? textoDoDocumento(editor) : '';
+    if (texto) return texto;
+
+    // Blocks inside blocks: the first child that has text speaks for the section.
+    if (field.type === 'blocks' && Array.isArray(value)) {
+      const resumo = value
+        .map((item) => {
+          const filho = item as Record<string, unknown> | null;
+          const definicao = field.blocks?.find((block) => block.slug === filho?.type);
+          return definicao ? rowSummary(filho ?? {}, definicao.fields, names) : '';
+        })
+        .find((item) => item);
+      if (resumo) return resumo;
+    }
   }
   return '';
 }
+
+/** The visible text of a Tiptap/ProseMirror document, in reading order. */
+function textoDoDocumento(no: unknown): string {
+  if (!no || typeof no !== 'object') return '';
+  const { text, content } = no as { text?: unknown; content?: unknown };
+  const proprio = typeof text === 'string' ? text : '';
+  const filhos = Array.isArray(content) ? content.map(textoDoDocumento).join(' ') : '';
+  return `${proprio} ${filhos}`.trim();
+}
+
+/** Kept after the drop: without it the row snaps into place instead of sliding. */
+const SORT_TRANSITION = { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
 
 function OutlineRow({
   id,
@@ -862,7 +932,7 @@ function OutlineRow({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id });
+  } = useSortable({ id, transition: SORT_TRANSITION });
 
   return (
     <div
@@ -894,6 +964,71 @@ function OutlineRow({
 }
 
 /**
+ * What the palette offers: the field's own blocks, with reference blocks expanded
+ * into one entry per document — a saved component appears by name, and adding it
+ * writes the reference already. The query list is one per reference block.
+ */
+function usePalette(
+  definitions: readonly { slug: string; labels?: unknown; fields: readonly AdminField[] }[],
+  search = '',
+): PaletteEntry[] {
+  const { client } = useCms();
+  const schema = useAdminSchema();
+  const targets = definitions.map(referenceTarget);
+  const term = search.trim();
+
+  // With a search term the list is asked server-side (`iContains` on the target
+  // collection's title field), so the palette is not capped by the first page of
+  // documents. Without a searchable field it falls back to fetching and the
+  // caller filters by label.
+  const searchFieldOf = (collectionSlug: string): string | undefined => {
+    const collection = schema.data?.collections.find((item) => item.slug === collectionSlug);
+    if (!collection) return undefined;
+    const wanted = [collection.admin?.useAsTitle, 'title', 'name', 'nome', 'slug'];
+    return wanted.find((name) =>
+      name
+        ? collection.fields.some(
+            (field) => field.name === name && ['text', 'slug', 'textarea'].includes(field.type),
+          )
+        : false,
+    );
+  };
+
+  const queries = useQueries({
+    queries: definitions.map((_, index) => {
+      const target = targets[index];
+      const field = target && term ? searchFieldOf(target.collection) : undefined;
+      return {
+        queryKey: ['cms', 'palette', target?.collection ?? '', field ? term : ''],
+        enabled: Boolean(target),
+        // No stale window: a component created since the panel opened must appear
+        // next time the editor mounts, not up to half a minute later.
+        staleTime: 0,
+        queryFn: () =>
+          client.list(
+            target!.collection,
+            field
+              ? { size: 200, depth: 0, filter: { [field]: { iContains: term } } }
+              : { size: 200, depth: 0 },
+          ),
+      };
+    }),
+  });
+
+  return paletteEntries(
+    definitions,
+    // `null` while loading: the palette waits instead of showing a placeholder name.
+    // A failed list reads as empty instead, so the block itself stays addable
+    // (with the picker inside the row) rather than vanishing from the palette.
+    (index) =>
+      queries[index]?.data?.data ?? (targets[index] && !queries[index]?.isError ? null : []),
+    (collection) =>
+      schema.data?.collections.find((item) => item.slug === collection)?.admin?.useAsTitle,
+    blockTitle,
+  );
+}
+
+/**
  * Visual editor: the page is the canvas.
  *
  * - left: what is on the page (drag to reorder) and the blocks that can be added;
@@ -902,6 +1037,7 @@ function OutlineRow({
  */
 function VisualEditor({
   blocksField,
+  fields,
   values,
   previewUrl,
   selected,
@@ -919,15 +1055,52 @@ function VisualEditor({
 }: VisualEditorProps) {
   const t = useMessages();
   const [device, setDevice] = useState<(typeof DEVICES)[number]['key']>('desktop');
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
-  const rows = Array.isArray(values[blocksField.name])
+  const [paletteFilter, setPaletteFilter] = useState('');
+  // Pointer drags the outline; the keyboard does too (Space lifts the focused
+  // handle, arrows move it, Space drops) — reorder cannot be pointer-only.
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  // The outline always lists the top level (`layout`); the inspector may be on a block
+  // nested inside one, which the canvas selects by path.
+  const topRows = Array.isArray(values[blocksField.name])
     ? (values[blocksField.name] as Record<string, unknown>[])
     : [];
-  const definitions = blocksField.blocks ?? [];
-  const current = selected && selected.field === blocksField.name ? selected : null;
+  const topDefinitions = blocksField.blocks ?? [];
+  const target = selected ? blocksAtPath(values, fields, selected.field) : null;
+  const current = target && selected ? selected : null;
+  const rows = target?.rows ?? [];
+  // Nothing selected: the palette offers the page's own block types.
+  const definitions = target?.field.blocks ?? topDefinitions;
+  const palette = usePalette(definitions, paletteFilter);
+  // Server-side when the target collection has a searchable title field; the
+  // label pass also covers the fallback fetch and any label/title mismatch.
+  const paletteBusca = paletteFilter.trim().toLowerCase();
+  const paletteVisivel = paletteBusca
+    ? palette.filter((entry) => entry.label.toLowerCase().includes(paletteBusca))
+    : palette;
+  // The palette already knows the name of every referenced document: the outline uses it
+  // instead of showing the raw id.
+  const names = new Map<string, string>();
+  for (const entry of palette) {
+    for (const value of Object.values(entry.block ?? {})) {
+      if (typeof value === 'string') names.set(value, entry.label);
+    }
+  }
   const row = current ? rows[current.index] : undefined;
   const definition = row ? definitions.find((item) => item.slug === row.type) : undefined;
-  const ids = rows.map((_, index) => `block-${index}`);
+  // The outline (and its drag ids) is the top level, whatever the inspector shows.
+  const ids = topRows.map((_, index) => `block-${index}`);
+  // Where "Add a block" writes: into the block being edited, else the page's own layout.
+  const container = current?.field ?? blocksField.name;
+  const containerRows = current ? rows : topRows;
+  /** Which top-level row holds the selection — a nested block keeps its section lit. */
+  const ancestorIndex = selected
+    ? selected.field === blocksField.name
+      ? selected.index
+      : Number(/^[^[]+\[(\d+)\]/.exec(selected.field)?.[1] ?? Number.NaN)
+    : Number.NaN;
 
   const onOutlineDrop = (event: DragEndEvent) => {
     const { active, over } = event;
@@ -939,20 +1112,20 @@ function VisualEditor({
     <div className="visual">
       <aside className="visual__palette" aria-label={t.blocks}>
         <h2 className="visual__title">{t.onThisPage}</h2>
-        {rows.length === 0 ? <p className="visual__hint">{t.emptyPage}</p> : null}
+        {topRows.length === 0 ? <p className="visual__hint">{t.emptyPage}</p> : null}
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onOutlineDrop}>
           <SortableContext items={ids} strategy={verticalListSortingStrategy}>
             <div className="block-outline">
-              {rows.map((item, index) => {
-                const known = definitions.find((block) => block.slug === item.type);
+              {topRows.map((item, index) => {
+                const known = topDefinitions.find((block) => block.slug === item.type);
                 return (
                   <OutlineRow
                     key={ids[index]}
                     id={ids[index] as string}
                     index={index}
                     label={known ? blockTitle(known) : String(item.type ?? '—')}
-                    summary={rowSummary(item, known?.fields ?? [])}
-                    active={current?.index === index}
+                    summary={rowSummary(item, known?.fields ?? [], names)}
+                    active={ancestorIndex === index}
                     onSelect={() => onSelectIndex(index)}
                   />
                 );
@@ -963,24 +1136,34 @@ function VisualEditor({
 
         <h2 className="visual__title visual__title--spaced">{t.addBlock}</h2>
         <p className="visual__hint">{t.addBlockHint}</p>
+        {palette.length > 6 && (
+          <input
+            type="search"
+            className="palette__search"
+            value={paletteFilter}
+            placeholder={t.paletteFilter}
+            aria-label={t.paletteFilter}
+            onChange={(event) => setPaletteFilter(event.target.value)}
+          />
+        )}
         <div className="palette">
-          {definitions.map((item) => (
+          {paletteVisivel.map((entry) => (
             <button
-              key={item.slug}
+              key={entry.key}
               type="button"
               className="palette__item palette__item--add"
               draggable
               onDragStart={(event) => {
                 event.dataTransfer.setData(
                   PREVIEW_BLOCK_MIME,
-                  JSON.stringify({ field: blocksField.name, blockType: item.slug }),
+                  JSON.stringify({ field: container, blockType: entry.slug, block: entry.block }),
                 );
                 event.dataTransfer.effectAllowed = 'copy';
               }}
-              onClick={() => onInsert(blocksField.name, item.slug, rows.length)}
+              onClick={() => onInsert(container, entry.slug, containerRows.length, entry.block)}
             >
               <Plus aria-hidden />
-              {blockTitle(item)}
+              {entry.label}
             </button>
           ))}
         </div>
@@ -1029,7 +1212,12 @@ function VisualEditor({
           onSave={onSave}
           selectedPath={current ? `${current.field}[${current.index}]` : null}
           frameWidth={DEVICES.find((item) => item.key === device)?.width}
-          blockTypes={definitions.map((item) => ({ slug: item.slug, label: blockTitle(item) }))}
+          blockTypes={palette.map((entry) => ({
+            slug: entry.slug,
+            label: entry.label,
+            // `exactOptionalPropertyTypes`: the key is left out, not set to undefined.
+            ...(entry.block ? { block: entry.block } : {}),
+          }))}
         />
       </div>
 
@@ -1081,7 +1269,7 @@ function VisualEditor({
                 fields={definition.fields}
                 row={row}
                 prefix={`${current.field}[${current.index}]`}
-                onChange={(next) => onSetBlock(current.index, next)}
+                onChange={(next) => onSetBlock(current.field, current.index, next)}
               />
             ) : (
               <p className="visual__hint">{t.pickBlockType}</p>
@@ -1247,19 +1435,6 @@ function FieldRenderer({
       siblings={siblings}
     />
   );
-}
-
-/**
- * `layout[1].linhas[0].texto` -> `['layout', '1', 'linhas', '0', 'texto']`.
- *
- * Array indices are just segments, so the same walk works for root fields, rows and blocks nested
- * inside blocks — which is what makes dragging inside a block possible.
- */
-function pathSegments(path: string): string[] {
-  return path
-    .replace(/\[(\d+)\]/g, '.$1')
-    .split('.')
-    .filter(Boolean);
 }
 
 function getByPath(target: Record<string, unknown>, path: string): unknown {

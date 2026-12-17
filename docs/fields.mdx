@@ -48,6 +48,7 @@ export default defineConfig({
 | `code`                         | `text`                               | monospace, no highlighting                          |
 | `slug`                         | `varchar(255)`                       | `from` derives it when empty                        |
 | `richText`                     | `json`                               | editor document, not HTML; `blocks`                 |
+| `markdown`                     | `text`                               | the value is Markdown; the file body in `files`     |
 | `relation`                     | `<name>_id` or child table           | `relationTo: string \| string[]` (polymorphic)      |
 | `join`                         | no column                            | the other side of a relation: `collection`, `on`    |
 | `upload`                       | `<name>_id`                          | `mimeTypes` filters the file picker                 |

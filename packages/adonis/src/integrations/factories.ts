@@ -21,7 +21,7 @@ import {
   queueJobs,
   type UrlOptions,
 } from './adapters.js';
-import { authkitAuth, type CmsAuthAdapter } from './authkit.js';
+import { authkitAdapter, authkitAuth, type CmsAuthAdapter } from './authkit.js';
 import { authzCollectionAccess, type CanCheck } from './authz.js';
 import {
   adapter,
@@ -79,8 +79,21 @@ export const jobs = {
 export const auth = {
   /** `@adonisjs/auth`. Needs no `silentAuth` middleware on the CMS routes. */
   adonis: adonisAuth,
-  /** `@adonis-agora/authkit`, with its `authkit_middleware` on the routes. */
+  /**
+   * `@adonis-agora/authkit-client`: the session identity (`ctx.authkit`, or `ctx.auth` on 0.x)
+   * as the principal — `sub` id, email, profile name and `globalRoles`, which is what
+   * `requiresRole` and `access.authz` check.
+   */
   authkit: authkitAuth,
+  /**
+   * Your own authentication: read whoever is signed in however your app does it (a session, a
+   * guard, a JWT, an env-backed single admin) and hand back the user, or `null`. Pair it with
+   * `admin.authorize` reading the same place, and with `access.authz(slug, can)` for the rules.
+   * A plain `{ resolveUser }` object in `integrations.auth` is the same port without the factory.
+   */
+  custom(resolveUser: (context: unknown) => unknown | Promise<unknown>): CmsAuthAdapter {
+    return authkitAdapter({ resolveUser });
+  },
   /**
    * The CMS's own login, for an app that has none; pair it with `usersPlugin()`. `mail` sends reset
    * links through `@adonisjs/mail`: `true` for the default mailer, or a name from `config/mail.ts`.

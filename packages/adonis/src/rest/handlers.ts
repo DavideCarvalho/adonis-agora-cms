@@ -61,6 +61,24 @@ export async function handlePreviewToken(
       };
     }
 
+    // A preview token is a signed pass to the draft, so minting one requires being
+    // able to read it (the draft included): without this, anyone who can guess a
+    // slug can preview unpublished documents, secret or not. Unknown ids 404 here
+    // instead of after the iframe loads.
+    //
+    // Only a signed-in caller may ask for the draft overlay; an anonymous caller
+    // gets the published view it is allowed to read (and a draft-only document is
+    // invisible to it). Asking for `draft: true` anonymously would throw 403.
+    const known = cms.config.collections?.some((item) => item.slug === slug);
+    const target = known ? cms.collection(slug as never) : null;
+    const doc = target ? await target.findByID(id, cms.user ? { draft: true } : {}) : null;
+    if (!doc) {
+      return {
+        status: 404,
+        body: { error: { code: 'CMS_NOT_FOUND', message: `"${slug}" ${id} not found` } },
+      };
+    }
+
     const own = cms.config.collections?.find((item) => item.slug === slug)?.admin?.livePreview;
     const ownUrl = typeof own === 'object' ? own.url : undefined;
     const ttlSeconds = livePreview.ttlSeconds ?? 300;

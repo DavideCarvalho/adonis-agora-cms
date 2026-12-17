@@ -34,6 +34,26 @@ export const PREVIEW_SAVE_MESSAGE = 'cms:save';
 /** Set on <html> by `useLivePreviewData`: the page re-renders itself, so the bridge leaves its DOM alone. */
 export const PREVIEW_LIVE_ATTRIBUTE = 'data-cms-live';
 
+/**
+ * The `targetOrigin` for preview messages. `new URL(url, location.origin)` throws
+ * "Invalid base URL" when this document has an opaque origin (a panel embedded in a
+ * sandboxed frame reports `location.origin === 'null'`), taking the whole visual editor
+ * down with it — so resolution tries the real `href` as base, then the URL alone, and an
+ * opaque target (which matches no specific origin) posts to `'*'`.
+ */
+export function previewOriginFor(url: string, location: Pick<Location, 'origin' | 'href'>): string {
+  try {
+    const origin = new URL(url, location.href).origin;
+    return origin === 'null' || location.origin === 'null' ? '*' : origin;
+  } catch {
+    try {
+      return new URL(url).origin;
+    } catch {
+      return '*';
+    }
+  }
+}
+
 const STYLE = `
 /* Quiet until asked: the page reads as the page, and only the block under the pointer shows chrome. */
 [${PREVIEW_FIELD_ATTRIBUTE}] {
@@ -285,6 +305,9 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
   document.body.appendChild(overlay);
 
   var active = null;
+  // The block the toolbar is pinned to: clicking a block keeps its drag/edit/delete
+  // bar in place, so it can be reached without leaving the block.
+  var pinned = null;
   var drag = null;
 
   function place(node) {
@@ -305,7 +328,7 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
   }
 
   document.addEventListener('mousemove', function (event) {
-    if (drag) return;
+    if (drag || pinned) return;
 
     var target = event.target;
     if (target && target.closest && target.closest('#cms-preview-overlay')) return;
@@ -315,13 +338,16 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
   }, true);
 
   document.addEventListener('mouseleave', function () {
-    if (!drag) overlay.removeAttribute('data-visible');
+    if (!drag && !pinned) overlay.removeAttribute('data-visible');
   });
 
   // The toolbar is fixed to the viewport, so it has to follow the block while the page scrolls.
   function follow() {
-    if (active && document.contains(active)) place(active);
-    else if (active) place(null);
+    // A pinned block that left the page (deleted, re-rendered) releases the toolbar.
+    if (pinned && !document.contains(pinned)) pinned = null;
+    var node = pinned || active;
+    if (node && document.contains(node)) place(node);
+    else if (node) place(null);
   }
   window.addEventListener('scroll', follow, true);
   window.addEventListener('resize', follow);
@@ -330,7 +356,9 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
       post(SAVE, {});
+      return;
     }
+    if (event.key === 'Escape' && pinned) release();
   });
 
   window.addEventListener('message', function (event) {
@@ -345,8 +373,13 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
       .filter(function (item) {
         return item.getAttribute(BLOCK) === payload.path;
       })[0];
-    if (!node) return;
+    if (!node) {
+      release();
+      return;
+    }
     node.setAttribute('data-cms-selected', '1');
+    pinned = node;
+    place(node);
     var rect = node.getBoundingClientRect();
     if (rect.top < 0 || rect.top > window.innerHeight - 40) {
       node.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -361,13 +394,38 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
     if (!handle || !active) return;
 
     event.preventDefault();
-    drag = { node: active, ref: parse(active), target: null };
-    active.setAttribute('data-cms-dragging', '1');
+    var ref = parse(active);
+    if (!ref) return;
+
+    // A React page owns its nodes: the swap has to travel through the admin, which
+    // re-renders the page. A static page can be reshuffled here, in the iframe.
+    drag = { node: active, ref: ref, target: null, live: selfRendering(active) };
+    if (!drag.live) active.setAttribute('data-cms-dragging', '1');
     handle.setPointerCapture(event.pointerId);
   });
 
-  document.addEventListener('pointermove', function (event) {
+    document.addEventListener('pointermove', function (event) {
     if (!drag) return;
+
+    if (drag.live) {
+      // Swaps while dragging: count how many siblings ended above the pointer and ask
+      // the admin for that index. It reorders the document and re-renders the page.
+      var irmaos = blocksOf(drag.ref.field);
+      var de = drag.ref.index;
+      var para = 0;
+
+      irmaos.forEach(function (node, index) {
+        if (index === de) return;
+        var caixa = node.getBoundingClientRect();
+        if (event.clientY > caixa.top + caixa.height / 2) para += 1;
+      });
+
+      if (para !== de) {
+        post(MOVE_BLOCK, { field: drag.ref.field, from: de, to: para });
+        drag.ref = { field: drag.ref.field, index: para, path: drag.ref.field + '[' + para + ']' };
+      }
+      return;
+    }
 
     // The nearest sibling, not the one under the pointer: gaps and neighbours must not lose the drop.
     var nearest = null;
@@ -391,6 +449,15 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
 
   document.addEventListener('pointerup', function () {
     if (!drag) return;
+
+    if (drag.live) {
+      // The moves were already sent while dragging.
+      drag = null;
+      document.querySelectorAll('[' + BLOCK + '][data-cms-drop]').forEach(function (node) {
+        node.removeAttribute('data-cms-drop');
+      });
+      return;
+    }
 
     var node = drag.node;
     var ref = drag.ref;
@@ -432,6 +499,7 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
       post(DELETE_BLOCK, { field: ref.field, index: ref.index });
       overlay.removeAttribute('data-visible');
       active = null;
+      pinned = null;
       return;
     }
     if (act === 'edit') {
@@ -459,6 +527,15 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
     post(BLOCK_MENU, { field: ref.field, index: ref.index, x: event.clientX, y: event.clientY });
   }, true);
 
+  /** Drops the pin: the toolbar goes back to following the pointer. */
+  function release() {
+    pinned = null;
+    overlay.removeAttribute('data-visible');
+    document.querySelectorAll('[' + BLOCK + '][data-cms-selected]').forEach(function (node) {
+      node.removeAttribute('data-cms-selected');
+    });
+  }
+
   // Clicking a field asks the admin to focus it (and select its block).
   document.addEventListener('click', function (event) {
     var target = event.target;
@@ -472,12 +549,23 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
     if (!region) {
       var block = target.closest('[' + BLOCK + ']');
       var blockRef = block ? parse(block) : null;
-      if (blockRef) post(EDIT_BLOCK, { field: blockRef.field, index: blockRef.index, path: blockRef.path });
+      if (!blockRef) {
+        release();
+        return;
+      }
+      pinned = block;
+      place(block);
+      post(EDIT_BLOCK, { field: blockRef.field, index: blockRef.index, path: blockRef.path });
       return;
     }
 
     event.preventDefault();
     event.stopPropagation();
+    var dono = region.closest('[' + BLOCK + ']');
+    if (dono) {
+      pinned = dono;
+      place(dono);
+    }
     post(EDIT, { field: region.getAttribute(FIELD) });
   }, true);
 
@@ -520,7 +608,13 @@ export const PREVIEW_BRIDGE_SOURCE = `(function () {
     document.querySelectorAll('[' + BLOCK + '][data-cms-drop]').forEach(function (node) {
       node.removeAttribute('data-cms-drop');
     });
-    post(INSERT_BLOCK, { field: payload.field, blockType: payload.blockType, index: index });
+    // block carrega os valores já preenchidos (uma referência a documento, por exemplo).
+    post(INSERT_BLOCK, {
+      field: payload.field,
+      blockType: payload.blockType,
+      index: index,
+      block: payload.block || null
+    });
   });
 })();`;
 

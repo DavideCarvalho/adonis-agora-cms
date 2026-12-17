@@ -153,6 +153,7 @@ export type CmsMessages = {
   onThisPage: string;
   addBlock: string;
   addBlockHint: string;
+  paletteFilter: string;
   emptyPage: string;
   documentFields: string;
   pickBlockType: string;
@@ -328,6 +329,7 @@ export const cmsMessages: Record<CmsLocale, CmsMessages> = {
     onThisPage: 'On this page',
     addBlock: 'Add a block',
     addBlockHint: 'Click to append, or drag into the page.',
+    paletteFilter: 'Filter blocks…',
     emptyPage: 'No blocks yet. Add the first one below.',
     documentFields: 'Page details',
     pickBlockType: 'Pick a block type to edit its fields.',
@@ -501,6 +503,7 @@ export const cmsMessages: Record<CmsLocale, CmsMessages> = {
     onThisPage: 'Nesta página',
     addBlock: 'Adicionar bloco',
     addBlockHint: 'Clique para adicionar ao fim ou arraste para a página.',
+    paletteFilter: 'Filtrar blocos…',
     emptyPage: 'Nenhum bloco ainda. Adicione o primeiro abaixo.',
     documentFields: 'Dados da página',
     pickBlockType: 'Escolha um tipo de bloco para editar os campos.',

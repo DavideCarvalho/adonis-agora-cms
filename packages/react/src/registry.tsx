@@ -121,7 +121,7 @@ export function TextareaField({
     >
       <Textarea
         id={id}
-        className={field.type === 'code' ? 'mono' : undefined}
+        className={field.type === 'code' || field.type === 'markdown' ? 'mono' : undefined}
         value={asString(value)}
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
@@ -403,6 +403,7 @@ registerField('email', TextField);
 registerField('password', TextField);
 registerField('code', TextareaField);
 registerField('textarea', TextareaField);
+registerField('markdown', TextareaField);
 registerField('richText', RichText);
 registerField('number', NumberField);
 registerField('checkbox', CheckboxField);

@@ -41,6 +41,7 @@ production, an anonymous write to a collection with no `access` rule gets a 401.
 | [Local API](./docs/local-api.mdx)          | Reading and writing from your own code                   |
 | [REST](./docs/rest.mdx)                    | The HTTP API                                             |
 | [Versions and drafts](./docs/versions.mdx) | Drafts, history and scheduled publishing                 |
+| [Storage: files](./docs/files.mdx)         | Content as Markdown in the repository, no database       |
 | [Going to production](./docs/deploy.mdx)   | The login, the schema and what to do on each deploy      |
 | [CLI](./docs/cli.mdx)                      | Reading and writing content with `node ace`              |
 
@@ -123,6 +124,21 @@ cms_posts__layout__gallery ← nested array inside a block
 A logical-path query plan maps `layout.gallery.caption` to its table, column and join chain, so
 the filter and the REST layer never need to know the physical layout. Read
 [`docs/fields.mdx`](./docs/fields.mdx).
+
+### Or no database at all
+
+`storage: 'files'` turns the same config into a content directory: one Markdown file per document,
+frontmatter for the fields and the body for the `markdown` one, committed with the code. Access
+rules, hooks, validation, REST and the panel behave identically, drafts are `_status`, deletes can
+go to `_trash/`, and history is git — `versions()` reads the file's log. Password fields, tenancy and
+scheduled publishing are refused at boot, because they have no honest file equivalent.
+
+```
+content/posts/hello-world.md        ← collection `posts`, id `hello-world`
+content/_globals/site-settings.md   ← a global
+```
+
+Read [`docs/files.mdx`](./docs/files.mdx).
 
 ## Tenancy
 

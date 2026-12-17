@@ -13,7 +13,15 @@ const SLUG_PATTERN = /^[a-z][a-z0-9_]*$/;
 const FIELD_NAME_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*$/;
 const LOCALE_PATTERN = /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/;
 
-const TEXTUAL_TYPES = new Set(['text', 'textarea', 'email', 'slug', 'code', 'richText']);
+const TEXTUAL_TYPES = new Set([
+  'text',
+  'textarea',
+  'email',
+  'slug',
+  'code',
+  'richText',
+  'markdown',
+]);
 const BUILTIN_TYPES = new Set([
   'text',
   'textarea',
@@ -28,6 +36,7 @@ const BUILTIN_TYPES = new Set([
   'code',
   'slug',
   'richText',
+  'markdown',
   'relation',
   'upload',
   'array',
@@ -178,8 +187,120 @@ export function validateConfig(config: CmsConfig): CmsConfigError[] {
   }
 
   errors.push(...validateTenancy(config, collectionSlugs, allSlugs));
+  errors.push(...validateStorage(config, collections, globals));
 
   return errors;
+}
+
+/**
+ * The `files` store keeps content in the repository, so a few things that are fine in a database
+ * are not fine here: a password hash is a credential committed forever, and a tenant column has
+ * no file equivalent. Both are refused at boot rather than discovered in production.
+ */
+function validateStorage(
+  config: CmsConfig,
+  collections: readonly CollectionConfig[],
+  globals: readonly GlobalConfig[],
+): CmsConfigError[] {
+  const errors: CmsConfigError[] = [];
+  const kind = config.storage ?? 'db';
+
+  if (kind !== 'db' && kind !== 'files') {
+    errors.push(
+      new CmsConfigError('storage', `unknown storage "${String(kind)}": expected "db" or "files"`),
+    );
+    return errors;
+  }
+
+  const root = config.files?.root;
+  if (root !== undefined) {
+    if (root.trim() === '') {
+      errors.push(new CmsConfigError('files.root', 'must be a non-empty directory path'));
+    } else if (root.split(/[\\/]/).includes('..')) {
+      errors.push(new CmsConfigError('files.root', 'must stay inside the app: no ".."'));
+    }
+    // An absolute path is allowed so a built app (`build/` is recreated on each deploy)
+    // can keep its content in a persistent directory or mounted volume.
+  }
+
+  const extension = config.files?.extension;
+  if (extension !== undefined && extension !== 'md' && extension !== 'mdx') {
+    errors.push(new CmsConfigError('files.extension', 'must be "md" or "mdx"'));
+  }
+
+  if (kind !== 'files') return errors;
+
+  if (config.tenancy) {
+    errors.push(
+      new CmsConfigError(
+        'tenancy',
+        'row and database tenancy need tables; the files store keeps one directory per collection',
+      ),
+    );
+  }
+
+  for (const item of [...collections, ...globals]) {
+    const label = collections.includes(item as CollectionConfig)
+      ? `collections.${item.slug}`
+      : `globals.${item.slug}`;
+    const flat = flattenForStorage(item.fields);
+
+    for (const field of flat) {
+      if (field.type === 'password') {
+        errors.push(
+          new CmsConfigError(
+            `${label}.${field.name}`,
+            "a password field stores a hash, and in the files store that hash is committed to git: use `storage: 'db'` for credentials",
+          ),
+        );
+      }
+    }
+
+    const bodies = [
+      config.files?.bodyField,
+      (item as { storage?: { bodyField?: string } }).storage?.bodyField,
+    ].filter((value): value is string => typeof value === 'string' && value !== '');
+
+    for (const bodyField of bodies) {
+      const field = flat.find((candidate) => candidate.name === bodyField);
+      if (!field) {
+        errors.push(
+          new CmsConfigError(
+            `${label}.storage.bodyField`,
+            `"${bodyField}" is not a field of this collection`,
+          ),
+        );
+        continue;
+      }
+      if (field.type !== 'markdown' && field.type !== 'textarea' && field.type !== 'code') {
+        errors.push(
+          new CmsConfigError(
+            `${label}.storage.bodyField`,
+            `"${bodyField}" is a ${field.type} field; the Markdown body needs a markdown, textarea or code field`,
+          ),
+        );
+      }
+    }
+  }
+
+  return errors;
+}
+
+/** Every field, with `tabs`/`row`/`collapsible` expanded, so a password is found wherever it is. */
+function flattenForStorage(fields: readonly FieldConfig[]): FieldConfig[] {
+  const output: FieldConfig[] = [];
+  for (const field of fields) {
+    if (field.type === 'tabs') {
+      for (const tab of field.tabs) output.push(...flattenForStorage(tab.fields));
+      continue;
+    }
+    if (field.type === 'row' || field.type === 'collapsible') {
+      output.push(...flattenForStorage(field.fields));
+      continue;
+    }
+    output.push(field);
+  }
+  return output;
 }
 
 function validateTenancy(

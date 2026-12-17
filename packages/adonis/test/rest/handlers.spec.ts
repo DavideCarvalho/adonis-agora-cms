@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'vitest';
 import type { CmsConfig } from '../../src/config/types.js';
 import type { Cms } from '../../src/local_api/index.js';
 import { createCms } from '../../src/local_api/index.js';
+import { verifyPreviewToken } from '../../src/preview/token.js';
 import {
   handleCollectionCreate,
   handleCollectionDelete,
@@ -10,6 +11,7 @@ import {
   handleCollectionUpdate,
   handleGlobalGet,
   handleGlobalUpdate,
+  handlePreviewToken,
 } from '../../src/rest/handlers.js';
 import { registerCmsRoutes } from '../../src/rest/routes.js';
 import { createTestCms, type TestCms } from '../../src/testing/create_test_cms.js';
@@ -385,5 +387,82 @@ describe('route wiring', () => {
     expect(
       (globex.captured.body as { data: { title: string }[] }).data.map((d) => d.title),
     ).toEqual(['Globex']);
+  });
+
+  test('preview-token requires reading the document, and 404s unknown ids', async () => {
+    const previewConfig = {
+      ...repositoryConfig,
+      admin: { livePreview: { url: '/preview', secret: 's3cret' } },
+      collections: (repositoryConfig.collections ?? []).map((item) =>
+        item.slug === 'posts'
+          ? { ...item, access: { read: ({ user }: { user: unknown }) => Boolean(user) } }
+          : item,
+      ),
+    } as typeof repositoryConfig;
+    kit = await createTestCms({ config: previewConfig });
+    const asUser = createCms({ config: previewConfig, client: kit.client, user: { id: 'u1' } });
+    const asAnon = createCms({ config: previewConfig, client: kit.client });
+
+    const post = await asUser.collection('posts').create({ title: 'Secret Draft' });
+    const id = String(post.id);
+    const req = { ...base, params: { slug: 'posts', id } };
+
+    // Anonymous: cannot read it, so no signed pass to its draft. An unreadable
+    // document answers like a missing one — existence is not leaked either.
+    const denied = await handlePreviewToken(asAnon, req);
+    expect(denied.status).toBe(404);
+    expect(JSON.stringify(denied.body)).not.toContain('token');
+
+    // Signed in: a verifiable token naming this document.
+    const allowed = await handlePreviewToken(asUser, req);
+    expect(allowed.status).toBe(200);
+    const body = allowed.body as { token: string; url: string };
+    expect(body.url).toContain('/preview?token=');
+    expect(verifyPreviewToken(body.token, 's3cret')).toMatchObject({
+      collection: 'posts',
+      documentId: id,
+      userId: 'u1',
+    });
+
+    // Unknown id: 404 here, not a token for a document that does not exist.
+    const missing = await handlePreviewToken(asUser, {
+      ...base,
+      params: { slug: 'posts', id: 'nao-existe' },
+    });
+    expect(missing.status).toBe(404);
+  });
+
+  test('preview-token previews a readable published document anonymously, never a draft', async () => {
+    const draftsConfig = {
+      ...repositoryConfig,
+      versions: { drafts: true },
+      admin: { livePreview: { url: '/preview', secret: 's3cret' } },
+    } as typeof repositoryConfig;
+    kit = await createTestCms({ config: draftsConfig });
+    const asUser = createCms({ config: draftsConfig, client: kit.client, user: { id: 'u1' } });
+    const asAnon = createCms({ config: draftsConfig, client: kit.client });
+
+    const published = await asUser.collection('posts').create({ title: 'Public' });
+    const draftOnly = await asUser
+      .collection('posts')
+      .create({ title: 'Still a draft' }, { draft: true });
+
+    // Open read rule: the anonymous caller may preview the published view, like any reader.
+    const publicPreview = await handlePreviewToken(asAnon, {
+      ...base,
+      params: { slug: 'posts', id: String(published.id) },
+    });
+    expect(publicPreview.status).toBe(200);
+    expect(
+      verifyPreviewToken((publicPreview.body as { token: string }).token, 's3cret'),
+    ).toMatchObject({ collection: 'posts', documentId: String(published.id), userId: null });
+
+    // A draft-only document is not readable anonymously, so no token and no existence leak.
+    const draftPreview = await handlePreviewToken(asAnon, {
+      ...base,
+      params: { slug: 'posts', id: String(draftOnly.id) },
+    });
+    expect(draftPreview.status).toBe(404);
+    expect(JSON.stringify(draftPreview.body)).not.toContain('token');
   });
 });

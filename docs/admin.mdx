@@ -73,6 +73,30 @@ The React SPA (`@adonis-agora/cms-react` + `@adonis-agora/cms-admin`) consumes t
 The bundle strategy is decided in the spec: prebuilt SPA by default, `cms:eject-admin` for an
 app-owned Vite build with Fast Refresh and custom field components.
 
+## Bring your own front
+
+The embedded panel is the default, not a cage. Two supported ways out:
+
+**Eject the panel** — `node ace cms:eject-admin` copies the admin and cms-react sources into
+`resources/js/admin/` (with an entry, its own Vite config using the `cmsAdmin()` plugin from
+`@adonis-agora/cms-admin/vite`, and a README listing the build dependencies to install). From
+then on the admin provider serves this project's build in production and mounts its Vite dev
+server (Fast Refresh) in development instead of the embedded bundle; without the folder, nothing
+changes. Re-running the command refreshes the copy and keeps your edits unless `--force` is
+passed. Field components register the same way as built-ins —
+`registerField('color', ColorInput)` from `@adonis-agora/cms-react` in your entry — and custom
+views/widgets ride the panel's existing extension registries.
+
+**Build a front from scratch** — everything the panel renders comes from public surfaces:
+`GET /api/cms/schema` (collections, fields, evaluated permissions), the REST collection routes
+(typed by `AdminClient` from `@adonis-agora/cms-react`), and the Local API on the server. A
+bespoke editor for one site is usually a page in the app itself: load the documents with the
+Local API as the signed-in user, render simple forms, and save back through the same API — the
+access rules, validation and hooks apply either way. For live preview outside the panel, the
+site listens for `cms:preview` postMessages and marks editable regions with `data-cms-field` /
+`data-cms-block` (see Live Preview); the panel injects its bridge into same-origin preview
+iframes automatically.
+
 ## Conditional fields
 
 `admin.condition` is a function, so it never reaches the browser. For the panel use data instead:
@@ -145,3 +169,101 @@ admin: {
   signOut: '/logout', // a POST action; or { href: '/logout' }; or false for none
 }
 ```
+
+## Who may open the panel
+
+`admin.authorize` is the same contract every Agora console takes — an inline function, an
+authorizer class built through the container, or a lazy import. It gates the panel page itself
+and the console endpoints (`/consoles`, search); what a signed-in principal may do once inside
+is still each collection's `access` rules. Answers fail closed:
+
+- `true` / `{ allowed: true }` — let the request through;
+- `{ allowed: false, reason: 'unauthenticated' }` — `401`;
+- `{ allowed: false }` / `false` — `403`;
+- `{ redirectTo: '/login' }` — a page navigation is redirected (`302`); an API call gets a `401`
+  carrying `redirectTo` for the panel to send the browser there.
+
+A hook that throws is a `403`. Omitted, the historical default stands: open in development and
+test, and in production only a signed-in principal that may read some collection or global.
+
+The ready-made checks from the sibling libraries fit as-is:
+
+```ts
+import { authkitDashboardAuthorize } from '@adonis-agora/authkit-client';
+import { authorizeByRoles } from '@adonis-agora/authz';
+import { anyAuthorize, authorizeByToken } from '@adonis-agora/cms';
+
+admin: {
+  // authkit session + ADMIN global role, with a login page for browsers:
+  authorize: authkitDashboardAuthorize({ loginPath: '/login' }),
+  // …or authz roles:
+  // authorize: authorizeByRoles({ roles: ['ADMIN'], loginPath: '/login' }),
+  // …or a machine token for scripts and the signed-in admin for the browser:
+  // authorize: anyAuthorize(
+  //   authorizeByToken({ token: env.get('CONSOLE_TOKEN') }),
+  //   authkitDashboardAuthorize({ loginPath: '/login' }),
+  // ),
+}
+```
+
+Your own check is the same shape — read your session, guard or JWT and answer:
+
+```ts
+admin: {
+  authorize: (ctx) => {
+    const user = currentUser(ctx);
+    return user?.role === 'admin' ? true : { redirectTo: '/login?redirect=/admin' };
+  },
+}
+```
+
+Whichever way the panel is gated, the principal the REST API acts as comes from
+`integrations.auth` (`auth.adonis()`, `auth.authkit()` or `auth.custom(resolveUser)` — see
+Access control), so the gate and the rules read the same user.
+
+## Shield and CSRF
+
+`@adonisjs/shield` refuses a state-changing request that carries only cookies, and the redirect it
+answers with is followed by a browser `fetch`: the save looks successful and writes nothing. The
+panel reads the app's `XSRF-TOKEN` cookie and sends it back verbatim in `x-xsrf-token`, the third
+place Shield looks for the token (beside the `_csrf` field and the `x-csrf-token` header). There is
+nothing to configure, and with CSRF disabled the header is simply ignored.
+
+It does need the cookie, so keep `csrf.enableXsrfCookie` (the default) on. With it off, the panel
+cannot satisfy Shield: keep `/api/cms` out of the CSRF and session middleware and authenticate the
+REST calls with an API token (`Authorization: Bearer`).
+
+## Bodyparser whitespace (rich text)
+
+Adonis' bodyparser defaults to `trimWhitespaces: true` for the JSON parser, and the reviver
+trims **every** string in the request body recursively. Rich text documents live on boundary
+spaces — `"Pensar"` bold followed by `" com mais clareza"` — so a default-configured app
+silently saves `"Pensarcom mais clareza"` and loses the spaces on every save. Turn it off for
+the JSON parser in your `config/bodyparser.ts`:
+
+```ts
+json: {
+  convertEmptyStringsToNull: true,
+  trimWhitespaces: false,
+}
+```
+
+Form and multipart trimming can stay on; only the JSON parser touches document payloads.
+
+## Blocks inside blocks
+
+`fields.blocks` can live inside a block's own fields, and the visual editor selects the piece you
+click, not the section that holds it: a click on `layout[0].itens[3].numeros[0].valor` opens the
+`numeros` block of the hero. A field path resolves to the deepest enclosing block, so clicking an
+array row inside a block selects that block.
+
+The outline keeps listing the page's top level — the section around a nested selection stays lit —
+and "Add a block" writes into the block currently open (the page's own layout when nothing is
+selected).
+
+## The toolbar in the preview
+
+The drag / edit / delete bar follows the block under the pointer until you click one: the click
+pins the bar to that block, so it stays put while you move to its buttons. Clicking outside every
+block, pressing Escape inside the preview, or deleting the block releases it; scrolling keeps the
+pinned bar on its block.

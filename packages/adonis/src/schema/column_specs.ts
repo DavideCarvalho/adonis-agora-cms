@@ -105,6 +105,7 @@ export function isScalarField(field: FieldConfig): boolean {
     case 'code':
     case 'slug':
     case 'richText':
+    case 'markdown':
     case 'upload':
       return true;
     default:
@@ -203,6 +204,7 @@ export function scalarColumn(
       return column;
 
     case 'code':
+    case 'markdown':
       column.type = 'text';
       return column;
 

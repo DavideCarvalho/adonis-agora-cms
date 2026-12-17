@@ -48,7 +48,7 @@ type IsLocalized<F> = F extends { localized: true } ? true : false;
 /* --------------------------------------------------------------------- values */
 
 type ScalarValue<F> = F extends {
-  type: 'text' | 'textarea' | 'email' | 'slug' | 'code' | 'password';
+  type: 'text' | 'textarea' | 'email' | 'slug' | 'code' | 'password' | 'markdown';
 }
   ? string
   : F extends { type: 'number' }

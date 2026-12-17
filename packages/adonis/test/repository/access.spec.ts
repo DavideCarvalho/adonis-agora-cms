@@ -274,4 +274,101 @@ describe('row tenancy', () => {
 
     expect(await cms.forTenant('globex').collection('posts').findByID(post.id)).toBeNull();
   });
+
+  test('writing to another tenant is not found, not forbidden', async () => {
+    const { cms } = await setup(config);
+    const post = await cms.forTenant('acme').collection('posts').create({ title: 'Mine' });
+
+    await expect(
+      cms.forTenant('globex').collection('posts').update(post.id, { title: 'Stolen' }),
+    ).rejects.toMatchObject({ code: 'CMS_NOT_FOUND' });
+
+    await expect(cms.forTenant('globex').collection('posts').delete(post.id)).rejects.toMatchObject(
+      {
+        code: 'CMS_NOT_FOUND',
+      },
+    );
+
+    // And the row is untouched: the owner still sees what it wrote.
+    expect((await cms.forTenant('acme').collection('posts').findByID(post.id))?.title).toBe('Mine');
+  });
+
+  test('overrideAccess skips the access rules but never the tenant', async () => {
+    const { cms } = await setup(config);
+    const post = await cms.forTenant('acme').collection('posts').create({ title: 'Acme only' });
+    await cms.forTenant('globex').collection('posts').create({ title: 'Globex only' });
+
+    const globex = cms.forTenant('globex').collection('posts');
+
+    // The rule is the same document, but it lives in another tenant: invisible even when the
+    // caller claims to skip access.
+    expect(await globex.findByID(post.id, { overrideAccess: true })).toBeNull();
+    await expect(
+      globex.update(post.id, { title: 'x' }, { overrideAccess: true }),
+    ).rejects.toMatchObject({ code: 'CMS_NOT_FOUND' });
+
+    const listed = await globex.find({}, { overrideAccess: true });
+    expect(listed.docs.map((doc) => doc.title)).toEqual(['Globex only']);
+  });
+
+  test('count is scoped by tenant', async () => {
+    const { cms } = await setup(config);
+    await cms.forTenant('acme').collection('posts').create({ title: 'One' });
+    await cms.forTenant('acme').collection('posts').create({ title: 'Two' });
+    await cms.forTenant('globex').collection('posts').create({ title: 'Three' });
+
+    expect(await cms.forTenant('acme').collection('posts').count()).toBe(2);
+    expect(await cms.forTenant('globex').collection('posts').count()).toBe(1);
+  });
+
+  test('history of another tenant is not readable', async () => {
+    const { cms } = await setup(config);
+    const post = await cms.forTenant('acme').collection('posts').create({ title: 'Versioned' });
+
+    const mine = await cms.forTenant('acme').collection('posts').versions(post.id);
+    expect(mine.totalDocs).toBeGreaterThan(0);
+
+    await expect(
+      cms.forTenant('globex').collection('posts').versions(post.id),
+    ).rejects.toMatchObject({ code: 'CMS_NOT_FOUND' });
+  });
+
+  test('forTenant returns a scoped instance and leaves the receiver alone', async () => {
+    const { cms } = await setup(config);
+
+    const acme = cms.forTenant('acme');
+    expect(acme.tenant).toBe('acme');
+    expect(cms.tenant).toBeNull();
+
+    // Asking twice returns equivalent scopes; neither is the receiver.
+    expect(cms.forTenant('globex').tenant).toBe('globex');
+    expect(acme.tenant).toBe('acme');
+  });
+
+  test('the tenant is written to the row, not only used in queries', async () => {
+    const { cms, kit } = await setup(config);
+    await cms.forTenant('acme').collection('posts').create({ title: 'Stored' });
+
+    const row = await kit.db('cms_posts').where({ title: 'Stored' }).first();
+    expect(row._tenant_id).toBe('acme');
+  });
+
+  test('with required: false, the unscoped instance owns the shared space', async () => {
+    const sharedConfig = defineConfig({
+      db: { id: 'uuid' },
+      tenancy: { strategy: 'row', required: false },
+      collections: [collection('posts', { fields: [fields.text('title', { required: true })] })],
+    });
+    const { cms } = await setup(sharedConfig);
+
+    await cms.collection('posts').create({ title: 'For everyone' });
+    await cms.forTenant('acme').collection('posts').create({ title: 'For acme' });
+
+    // A null tenant means `_tenant_id is null`: the shared space, not "every tenant".
+    const shared = await cms.collection('posts').find();
+    expect(shared.docs.map((doc) => doc.title)).toEqual(['For everyone']);
+
+    const acme = await cms.forTenant('acme').collection('posts').find();
+    expect(acme.docs.map((doc) => doc.title)).toEqual(['For acme']);
+  });
 });

@@ -147,6 +147,7 @@
     "agora"
   ],
   "dependencies": {
-    "@adonis-agora/filter": "^1.0.1"
+    "@adonis-agora/filter": "^1.0.1",
+    "yaml": "^2.9.1"
   }
 }

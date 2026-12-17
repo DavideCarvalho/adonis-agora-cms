@@ -24,15 +24,62 @@ export function authkitAdapter(options: {
 
 type AuthkitContext = { auth?: { check?(): Promise<unknown>; user?: unknown } };
 
+/** The part of `@adonis-agora/authkit-client`'s `Identity` the CMS principal reads. */
+export type AuthkitIdentityLike = {
+  userId: string;
+  email?: string;
+  globalRoles?: string[];
+  profile?: { name?: string };
+  orgId?: string | null;
+  orgSlug?: string | null;
+  orgRole?: string | null;
+};
+
 /**
- * `@adonis-agora/authkit` through `ctx.auth` (the `authkitClientGuard`, or any `@adonisjs/auth`
- * guard): checks the session itself, so the CMS routes need no `silentAuth`. A failed check is
- * anonymous, never an error.
+ * The CMS principal for an authkit identity: the `sub` claim as `id`, so access rules see the
+ * same person in every app, the profile name/email as labels, and `globalRoles` where
+ * `requiresRole` (and `@adonis-agora/authz`) look for them.
+ */
+export function userFromAuthkitIdentity(identity: AuthkitIdentityLike): Record<string, unknown> {
+  return {
+    id: identity.userId,
+    ...(identity.email ? { email: identity.email } : {}),
+    ...(identity.profile?.name ? { fullName: identity.profile.name } : {}),
+    ...(identity.globalRoles ? { globalRoles: identity.globalRoles } : {}),
+    ...(identity.orgId ? { orgId: identity.orgId } : {}),
+    ...(identity.orgSlug ? { orgSlug: identity.orgSlug } : {}),
+    ...(identity.orgRole ? { orgRole: identity.orgRole } : {}),
+  };
+}
+
+type AuthkitSurface = { getIdentity?: () => Promise<AuthkitIdentityLike | null> };
+
+/**
+ * `@adonis-agora/authkit-client` for the request's principal: the session identity from
+ * `ctx.authkit` (1.x) or `ctx.auth` when it is authkit's authenticator (0.x), mapped by
+ * {@link userFromAuthkitIdentity}. Failing that, `@adonisjs/auth` through `ctx.auth` — checks the
+ * session itself, so the CMS routes need no `silentAuth` middleware. A failed check or an
+ * unreadable session is anonymous, never an error.
  */
 export function authkitAuth(): CmsAuthAdapter {
   return {
     async resolveUser(context) {
-      const auth = (context as AuthkitContext).auth;
+      const holder = context as { authkit?: AuthkitSurface } & AuthkitContext;
+      const surface =
+        typeof holder.authkit?.getIdentity === 'function'
+          ? holder.authkit
+          : typeof (holder.auth as AuthkitSurface | undefined)?.getIdentity === 'function'
+            ? (holder.auth as AuthkitSurface)
+            : undefined;
+      if (surface) {
+        try {
+          const identity = await surface.getIdentity?.();
+          return identity ? userFromAuthkitIdentity(identity) : null;
+        } catch {
+          return null;
+        }
+      }
+      const auth = holder.auth;
       if (!auth) return null;
       try {
         await auth.check?.();

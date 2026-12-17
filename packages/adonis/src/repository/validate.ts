@@ -227,6 +227,10 @@ function parseLeaf(
       if (typeof raw !== 'object') return fail('must be an editor document');
       return raw;
 
+    case 'markdown':
+      if (typeof raw !== 'string') return fail('must be a Markdown string');
+      return raw;
+
     case 'relation': {
       if (field.hasMany) {
         if (!Array.isArray(raw)) return fail('must be an array of ids');
