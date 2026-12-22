@@ -72,3 +72,41 @@ describe('media adapter', () => {
     expect(resolved.has('b')).toBe(false);
   });
 });
+
+describe('mediaLibraryAdapter storage fast path', () => {
+  test('derives original and conversion URLs from one find per id', async () => {
+    let finds = 0;
+    const library = mediaLibraryAdapter(() => ({
+      async find(id) {
+        finds += 1;
+        if (id !== 'a') return null;
+        return {
+          id,
+          disk: 'fs',
+          path: 'media/a.png',
+          mimeType: 'image/png',
+          width: 10,
+          height: 20,
+          conversions: { thumb: { disk: 'fs', path: 'media/a_thumb.png' } },
+        };
+      },
+      async url() {
+        throw new Error('url() should not be called when storage is available');
+      },
+      storage: {
+        disk: (name) => ({ getUrl: (path) => `/${name}/${path}` }),
+      },
+    }));
+
+    const resolved = await library.resolveMany(['a', 'a']);
+    expect(resolved.get('a')).toEqual({
+      id: 'a',
+      url: '/fs/media/a.png',
+      mime: 'image/png',
+      width: 10,
+      height: 20,
+      sizes: { thumb: '/fs/media/a_thumb.png' },
+    });
+    expect(finds).toBe(1);
+  });
+});

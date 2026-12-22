@@ -53,6 +53,11 @@ export function createMediaAdapter(
   };
 }
 
+type MediaConversionLike = {
+  path?: string;
+  disk?: string;
+};
+
 type MediaRecordLike = {
   id: string;
   fileName?: string;
@@ -62,13 +67,24 @@ type MediaRecordLike = {
   mime?: string;
   width?: number;
   height?: number;
+  disk?: string;
+  path?: string;
   /** Generated variants by conversion name. */
-  conversions?: Record<string, unknown>;
+  conversions?: Record<string, MediaConversionLike | unknown>;
+};
+
+type MediaStorageLike = {
+  disk(name: string): { getUrl(path: string): string | Promise<string> };
 };
 
 export type ReadLibrary = {
   find(id: string): Promise<MediaRecordLike | null>;
   url?(id: string, conversion?: string): Promise<string>;
+  /**
+   * The library's storage manager. When present, URLs are derived from the record already loaded
+   * instead of calling `url()`, which re-reads the record for every URL.
+   */
+  storage?: MediaStorageLike;
 };
 
 /** `@adonis-agora/media` on read. Its records carry no URL, so each one comes from `library.url(id)`. */
@@ -77,22 +93,45 @@ export function mediaLibraryAdapter(
 ): MediaAdapter {
   return createMediaAdapter(async (ids) => {
     const library = await source();
+    const urlFromStorage = async (
+      record: MediaRecordLike,
+      id: string,
+      conversion?: string,
+    ): Promise<string | undefined> => {
+      if (library.storage) {
+        if (conversion === undefined) {
+          if (record.disk && record.path) {
+            return await library.storage.disk(record.disk).getUrl(record.path);
+          }
+        } else {
+          const variant = record.conversions?.[conversion] as MediaConversionLike | undefined;
+          if (variant?.disk && variant.path) {
+            return await library.storage.disk(variant.disk).getUrl(variant.path);
+          }
+        }
+      }
+      return library.url?.(id, conversion);
+    };
+
     const found = await Promise.all(
       ids.map(async (id): Promise<MediaAsset | null> => {
         const record = await library.find(id);
         if (!record) return null;
-        const url = record.url ?? (await library.url?.(id));
+        const url = record.url ?? (await urlFromStorage(record, id));
         if (!url) return null;
         const mime = record.mimeType ?? record.mime;
         // Already generated ones only: asking for a URL would generate the rest on a read.
         const names = Object.keys(record.conversions ?? {});
-        const sizes = library.url
-          ? Object.fromEntries(
-              await Promise.all(
-                names.map(async (name) => [name, await library.url?.(id, name)] as const),
-              ),
-            )
-          : {};
+        const sizes =
+          library.url || library.storage
+            ? Object.fromEntries(
+                await Promise.all(
+                  names.map(
+                    async (name) => [name, await urlFromStorage(record, id, name)] as const,
+                  ),
+                ),
+              )
+            : {};
         return {
           id: record.id,
           url,
