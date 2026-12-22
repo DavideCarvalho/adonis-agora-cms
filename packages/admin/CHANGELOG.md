@@ -1,5 +1,12 @@
 # @adonis-agora/cms-admin
 
+## 0.8.1
+
+### Patch Changes
+
+- Updated dependencies [[`9d7739d`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/9d7739d321232eaf61f06a5b9181f3db8d9d2a7d)]:
+  - @adonis-agora/cms@0.12.0
+
 ## 0.8.0
 
 ### Minor Changes
