@@ -53,6 +53,9 @@ export async function createApiToken(
   return token;
 }
 
+/** `last_used_at` is refreshed at most once per window per token instead of on every request. */
+const LAST_USED_REFRESH_MS = 60_000;
+
 export async function resolveApiToken(
   ctx: RepoContext,
   token: string,
@@ -70,11 +73,15 @@ export async function resolveApiToken(
   const expiresAt = row.expires_at ? new Date(String(row.expires_at)) : null;
   if (expiresAt && expiresAt.getTime() <= now.getTime()) return null;
 
-  await exec(
-    ctx.client,
-    `update ${ident(table, ctx.engine)} set ${ident('last_used_at', ctx.engine)} = ? where ${ident('id', ctx.engine)} = ?`,
-    [sqlTimestamp(now, ctx.engine), row.id],
-  );
+  const lastUsed = row.last_used_at ? new Date(String(row.last_used_at)) : null;
+  const elapsed = lastUsed ? now.getTime() - lastUsed.getTime() : Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(elapsed) || elapsed >= LAST_USED_REFRESH_MS || elapsed < 0) {
+    await exec(
+      ctx.client,
+      `update ${ident(table, ctx.engine)} set ${ident('last_used_at', ctx.engine)} = ? where ${ident('id', ctx.engine)} = ?`,
+      [sqlTimestamp(now, ctx.engine), row.id],
+    );
+  }
 
   return toPrincipal(row);
 }
