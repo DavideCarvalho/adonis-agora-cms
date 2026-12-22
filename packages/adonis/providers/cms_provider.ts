@@ -331,9 +331,14 @@ export default class CmsProvider {
     });
   }
 
-  /** Only the web process polls: ace commands must be able to exit. */
+  /**
+   * Off unless configured: the web process does not poll the schedule table by default. Run
+   * `CmsRunDueSchedules` with durable, or set `schedulerInterval` to poll from every web process.
+   * Only the web process polls: ace commands must be able to exit.
+   */
   private startScheduler(config: CmsConfig, cms: ReturnType<typeof createCms>): void {
-    if (config.schedulerInterval === false || this.app.getEnvironment() !== 'web') return;
+    if (config.schedulerInterval === undefined || config.schedulerInterval === false) return;
+    if (this.app.getEnvironment() !== 'web') return;
 
     const tick = () => {
       if (this.schedulerTickRunning) return;
@@ -347,7 +352,7 @@ export default class CmsProvider {
           this.schedulerTickRunning = false;
         });
     };
-    this.scheduler = setInterval(tick, config.schedulerInterval ?? 30_000);
+    this.scheduler = setInterval(tick, config.schedulerInterval);
     this.scheduler.unref?.();
   }
 

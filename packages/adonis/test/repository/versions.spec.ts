@@ -210,3 +210,22 @@ describe('draft overlay on lists', () => {
     });
   });
 });
+
+describe('version listing without is_latest', () => {
+  test('marks only the newest version as latest', async () => {
+    const { cms } = await setup();
+    const posts = cms.collection('posts');
+    const post = await posts.create({ title: 'One' });
+    await posts.update(post.id, { title: 'Two' });
+    await posts.update(post.id, { title: 'Three' });
+
+    const list = await posts.versions(post.id);
+    expect(list.docs.map((version) => [version.version, version.isLatest])).toEqual([
+      [3, true],
+      [2, false],
+      [1, false],
+    ]);
+    expect((await posts.version(post.id, 3))?.isLatest).toBe(true);
+    expect((await posts.version(post.id, 1))?.isLatest).toBe(false);
+  });
+});

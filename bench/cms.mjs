@@ -207,7 +207,7 @@ function countQueries(db) {
   };
 }
 
-async function buildContext(root, db, { withMedia = true } = {}) {
+async function buildContext(root, db, { withMedia = true, cache } = {}) {
   const lib = await loadRoot(root);
   const { config } = await setupSchema(db, lib);
   let library = null;
@@ -215,12 +215,13 @@ async function buildContext(root, db, { withMedia = true } = {}) {
     library = await setupMedia(db);
   }
   const mediaAdapter = library ? lib.mediaLibraryAdapter(() => library) : undefined;
+  const cmsConfig = cache === undefined ? config : { ...config, cache };
   const cms = lib.createCms({
-    config,
+    config: cmsConfig,
     client: db,
     ...(mediaAdapter ? { media: mediaAdapter } : {}),
   });
-  return { lib, config, cms };
+  return { lib, config, cms, mediaAdapter };
 }
 
 async function seedData(cms) {
@@ -245,7 +246,7 @@ async function runCounts(root) {
   const db = makeKnex();
   try {
     await resetDatabase(db);
-    const { lib, cms } = await buildContext(root, db);
+    const { lib, config, cms, mediaAdapter } = await buildContext(root, db);
     await seedData(cms);
 
     const articles = cms.collection('articles');
@@ -277,6 +278,13 @@ async function runCounts(root) {
       }),
     );
     counts.findByID = await measure(() => articles.findByID(id));
+    counts.findByIDWarm = await measure(() => articles.findByID(id));
+    const coldCms = lib.createCms({
+      config: { ...config, cache: false },
+      client: db,
+      ...(mediaAdapter ? { media: mediaAdapter } : {}),
+    });
+    counts.findByIDUncached = await measure(() => coldCms.collection('articles').findByID(id));
     counts.find = await measure(() => articles.find({ limit: 10 }));
     counts.findDraft = await measure(() =>
       articles.find({ limit: 10, draft: true }, { overrideAccess: true }),
@@ -286,6 +294,7 @@ async function runCounts(root) {
     );
     const photo = await photos.find({ limit: 1 }).then((result) => result.docs[0]);
     counts.photoFindByID = await measure(() => photos.findByID(String(photo.id)));
+    counts.photoFindByIDWarm = await measure(() => photos.findByID(String(photo.id)));
 
     const token = await lib.createApiToken(cms.repoContext(), {
       name: 'bench',
@@ -325,12 +334,29 @@ async function runCompare(baselineRoot, candidateRoot) {
   const db = makeKnex();
   try {
     await resetDatabase(db);
-    const base = await buildContext(baselineRoot, db);
+    // Candidate first: its schema drops the old `is_latest` column, which the baseline sync then
+    // re-adds non-destructively. Both implementations can share the tables that way.
     const cand = await buildContext(candidateRoot, db);
+    const base = await buildContext(baselineRoot, db);
+    const candUncachedCms = cand.lib.createCms({
+      config: { ...cand.config, cache: false },
+      client: db,
+      ...(cand.mediaAdapter ? { media: cand.mediaAdapter } : {}),
+    });
     await seedData(cand.cms);
 
     const rounds = num('rounds', 7);
     const ops = {
+      create: {
+        iters: num('create-iters', 30),
+        setup: async (round) => ({ round }),
+        run: async (ctx, impl, i) => {
+          await impl.cms.collection('articles').create({
+            ...articleData(9000 + ctx.round * 100 + i),
+            title: `Create ${ctx.round}-${impl.key}-${i < 0 ? 'warm' : i}`,
+          });
+        },
+      },
       update: {
         iters: num('update-iters', 30),
         setup: async (round) => {
@@ -360,6 +386,19 @@ async function runCompare(baselineRoot, candidateRoot) {
         },
         run: async (ctx, impl) => {
           await impl.cms.collection('articles').findByID(ctx.id);
+        },
+      },
+      findByIDUncached: {
+        iters: num('findbyid-iters', 150),
+        setup: async () => {
+          const doc = await cand.cms
+            .collection('articles')
+            .find({ limit: 1 })
+            .then((r) => r.docs[0]);
+          return { id: String(doc.id) };
+        },
+        run: async (ctx, impl) => {
+          await impl.coldCms.collection('articles').findByID(ctx.id);
         },
       },
       find: {
@@ -407,8 +446,8 @@ async function runCompare(baselineRoot, candidateRoot) {
     };
 
     const impls = [
-      { key: 'a', name: 'baseline', ...base },
-      { key: 'b', name: 'candidate', ...cand },
+      { key: 'a', name: 'baseline', ...base, coldCms: base.cms },
+      { key: 'b', name: 'candidate', ...cand, coldCms: candUncachedCms },
     ];
     const results = {};
 

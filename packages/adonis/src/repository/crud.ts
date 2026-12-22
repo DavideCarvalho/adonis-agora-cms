@@ -10,9 +10,11 @@ import {
   CmsUnauthorizedError,
   CmsValidationError,
 } from '../errors.js';
+import { indexName } from '../schema/compile.js';
 import type { TableSpec } from '../schema/types.js';
 import { latestDraftSnapshot, latestDraftSnapshots, recordVersion } from '../versions/store.js';
 import { constraintToSql, decideAccess, existsSql, resolveEntry } from './access.js';
+import { invalidateDocumentCache, loadCachedRawDocument } from './cache.js';
 import {
   type AccessContext,
   BLOCKED_KEYS,
@@ -21,6 +23,7 @@ import {
   documentFields,
   documentTable,
   loadChildTree,
+  loadRawDocument,
   passwordFields,
   type RelationReadOptions,
   type RepoContext,
@@ -29,6 +32,13 @@ import {
   setByPath,
   type WriteRows,
 } from './document.js';
+import {
+  buildChildColumns,
+  buildInsertStatement,
+  buildUpdateStatement,
+  extractChildren,
+  supportsJsonChildren,
+} from './fast_path.js';
 import {
   countRows,
   exec,
@@ -109,7 +119,6 @@ export async function createDocument(
 
   const validated = await validate(ctx, slug, payload);
   await hashPasswords(validated, passwordFields(documentFields(ctx.config, slug)));
-  await assertUnique(ctx, table, validated, undefined);
 
   const status = options.status ?? (options.draft === true ? 'draft' : 'published');
   const rows = buildWriteRows(ctx, slug, validated, { status, isNew: true });
@@ -119,33 +128,39 @@ export async function createDocument(
   }
 
   let reusable: Record<string, unknown> | undefined;
-  const id = await transaction(ctx.client, ctx.engine, async (trx) => {
-    const trxContext: RepoContext = { ...ctx, client: trx };
-    const insertedId = await insertRows(trxContext, rows);
-    // Hooks and the version see the whole document; the caller's view is trimmed on the way out.
-    const doc = await loadDocument(trxContext, slug, insertedId, {
-      depth: options.depth ?? 1,
-      locale: options.locale,
-      trusted: true,
-    });
-    const loaded = doc ?? { id: insertedId };
-    // Nothing in a fresh read can differ from this load: no related documents to re-resolve and
-    // no hook that could have written to the row. Keep a copy for the caller's view.
-    if (canReuseLoadedDocument(ctx, slug, options)) reusable = structuredClone(loaded);
-    await runHooks(ctx, slug, 'afterChange', payload, {
-      operation: 'create',
-      doc: loaded,
-    });
+  let id: string;
+  try {
+    id = await transaction(ctx.client, ctx.engine, async (trx) => {
+      const trxContext: RepoContext = { ...ctx, client: trx };
+      const insertedId = await insertDocumentRows(trxContext, table, rows);
+      // Hooks and the version see the whole document; the caller's view is trimmed on the way out.
+      const doc = await loadDocument(trxContext, slug, insertedId, {
+        depth: options.depth ?? 1,
+        locale: options.locale,
+        trusted: true,
+      });
+      const loaded = doc ?? { id: insertedId };
+      // Nothing in a fresh read can differ from this load: no related documents to re-resolve and
+      // no hook that could have written to the row. Keep a copy for the caller's view.
+      if (canReuseLoadedDocument(ctx, slug, options)) reusable = structuredClone(loaded);
+      await runHooks(ctx, slug, 'afterChange', payload, {
+        operation: 'create',
+        doc: loaded,
+      });
 
-    await recordVersion(trxContext, slug, insertedId, {
-      status,
-      snapshot: loaded,
-      autosave: options.autosave === true,
-      locale: options.locale ?? null,
-    });
+      await recordVersion(trxContext, slug, insertedId, {
+        status,
+        snapshot: loaded,
+        autosave: options.autosave === true,
+        locale: options.locale ?? null,
+      });
 
-    return insertedId;
-  });
+      return insertedId;
+    });
+  } catch (error) {
+    throw mapUniqueViolation(table, error);
+  }
+  invalidateDocumentCache(ctx);
 
   // The creator sees what they wrote, but related documents keep their own rules.
   const doc = reusable
@@ -206,11 +221,34 @@ export async function findDocuments(
 
   const sort = buildSort(ctx, table, query.sort, hidden);
   const totalAlias = '__cms_total';
-  const rows = await selectRows(
-    ctx.client,
-    `select ${columns.map((column) => (column === '*' ? '*' : ident(column, ctx.engine))).join(', ')}, count(*) over() as ${ident(totalAlias, ctx.engine)} from ${ident(table.name, ctx.engine)}${where.sql}${sort} limit ? offset ?`,
-    [...where.bindings, limit, (page - 1) * limit],
-  );
+  let rows: Record<string, unknown>[];
+  let preloadedChildren: Map<string, Map<string, Row[]>> | undefined;
+  if (supportsJsonChildren(ctx)) {
+    const root = ident('__cms_root', ctx.engine);
+    const { columns: childColumns, bindings: childBindings } = buildChildColumns(
+      ctx,
+      table,
+      `${root}.${ident('id', ctx.engine)}`,
+    );
+    const extra = childColumns
+      .map((column) => `, ${column.sql} as ${ident(column.alias, ctx.engine)}`)
+      .join('');
+    const selected = columns
+      .map((column) => (column === '*' ? `${root}.*` : ident(column, ctx.engine)))
+      .join(', ');
+    rows = await selectRows(
+      ctx.client,
+      `select ${selected}, count(*) over() as ${ident(totalAlias, ctx.engine)}${extra} from ${ident(table.name, ctx.engine)} as ${root}${where.sql}${sort} limit ? offset ?`,
+      [...childBindings, ...where.bindings, limit, (page - 1) * limit],
+    );
+    preloadedChildren = extractChildren(childColumns, rows);
+  } else {
+    rows = await selectRows(
+      ctx.client,
+      `select ${columns.map((column) => (column === '*' ? '*' : ident(column, ctx.engine))).join(', ')}, count(*) over() as ${ident(totalAlias, ctx.engine)} from ${ident(table.name, ctx.engine)}${where.sql}${sort} limit ? offset ?`,
+      [...where.bindings, limit, (page - 1) * limit],
+    );
+  }
   // The window count rides on the page query; an out-of-range page has no row to carry it.
   const totalDocs =
     rows.length > 0
@@ -218,12 +256,19 @@ export async function findDocuments(
       : page > 1
         ? await countRows(ctx.client, table.name, where, ctx.engine)
         : 0;
+  for (const row of rows) delete row[totalAlias];
 
-  const docs = await decorateMany(ctx, slug, rows, {
-    depth: query.depth ?? options.depth ?? 1,
-    locale,
-    relations: relationReads(ctx, includeDrafts, options.overrideAccess),
-  });
+  const docs = await decorateMany(
+    ctx,
+    slug,
+    rows,
+    {
+      depth: query.depth ?? options.depth ?? 1,
+      locale,
+      relations: relationReads(ctx, includeDrafts, options.overrideAccess),
+    },
+    preloadedChildren,
+  );
 
   if (versions.drafts && includeDrafts) await overlayPendingDrafts(ctx, slug, docs);
 
@@ -270,6 +315,7 @@ async function readDocumentByID(
     select: options.select,
     relations: relationReads(ctx, includeDrafts, relationsOverride),
     keepHiddenFields: true,
+    cache: true,
   });
 
   if (!doc) return null;
@@ -358,7 +404,6 @@ export async function updateDocument(
   }
   const validated = await validate(ctx, slug, merged);
   await hashPasswords(validated, changed);
-  await assertUnique(ctx, table, validated, id);
 
   if (keepLive) {
     await recordVersion(ctx, slug, id, {
@@ -384,31 +429,36 @@ export async function updateDocument(
   rows.root.created_at = undefined;
 
   let reusable: Record<string, unknown> | undefined;
-  await transaction(ctx.client, ctx.engine, async (trx) => {
-    const trxContext: RepoContext = { ...ctx, client: trx };
-    await replaceRows(trxContext, table, id, rows);
-    const doc = await loadDocument(trxContext, slug, id, {
-      depth: options.depth ?? 1,
-      locale: options.locale,
-      trusted: true,
-    });
-    const loaded = doc ?? { id };
-    if (canReuseLoadedDocument(ctx, slug, options)) reusable = structuredClone(loaded);
-    if (options.autosave !== true) {
-      await runHooks(ctx, slug, 'afterChange', payload, {
-        operation: 'update',
-        doc: loaded,
-        previousData: previous,
+  try {
+    await transaction(ctx.client, ctx.engine, async (trx) => {
+      const trxContext: RepoContext = { ...ctx, client: trx };
+      await replaceDocumentRows(trxContext, table, id, rows);
+      const doc = await loadDocument(trxContext, slug, id, {
+        depth: options.depth ?? 1,
+        locale: options.locale,
+        trusted: true,
       });
-    }
+      const loaded = doc ?? { id };
+      if (canReuseLoadedDocument(ctx, slug, options)) reusable = structuredClone(loaded);
+      if (options.autosave !== true) {
+        await runHooks(ctx, slug, 'afterChange', payload, {
+          operation: 'update',
+          doc: loaded,
+          previousData: previous,
+        });
+      }
 
-    await recordVersion(trxContext, slug, id, {
-      status: options.autosave === true ? 'draft' : status,
-      snapshot: loaded,
-      autosave: options.autosave === true,
-      locale: options.locale ?? null,
+      await recordVersion(trxContext, slug, id, {
+        status: options.autosave === true ? 'draft' : status,
+        snapshot: loaded,
+        autosave: options.autosave === true,
+        locale: options.locale ?? null,
+      });
     });
-  });
+  } catch (error) {
+    throw mapUniqueViolation(table, error);
+  }
+  invalidateDocumentCache(ctx);
 
   const doc = reusable
     ? await finalizeReusedDocument(ctx, slug, reusable, options)
@@ -454,6 +504,7 @@ export async function deleteDocument(
       `update ${ident(table.name, ctx.engine)} set ${ident('_deleted_at', ctx.engine)} = ? where ${ident('id', ctx.engine)} = ?`,
       [sqlTimestamp(new Date(), ctx.engine), id],
     );
+    invalidateDocumentCache(ctx);
     await runHooks(ctx, slug, 'afterDelete', doc, { operation: 'delete', id, doc });
     publishSideEffects(ctx, slug, 'delete', id, undefined, startedAt, options.silent);
     return;
@@ -468,6 +519,7 @@ export async function deleteDocument(
       [id],
     );
   });
+  invalidateDocumentCache(ctx);
 
   await runHooks(ctx, slug, 'afterDelete', doc, { operation: 'delete', id, doc });
   publishSideEffects(ctx, slug, 'delete', id, undefined, startedAt, options.silent);
@@ -556,6 +608,7 @@ export async function restoreDocument(
     `update ${ident(table.name, ctx.engine)} set ${ident('_deleted_at', ctx.engine)} = null where ${conditions.join(' and ')}`,
     bindings,
   );
+  invalidateDocumentCache(ctx);
 
   const doc = await loadDocument(ctx, slug, id, {
     ...options,
@@ -573,27 +626,12 @@ export async function loadDocument(
   id: string,
   options: DocumentOptions = {},
 ): Promise<Record<string, unknown> | null> {
-  const table = documentTable(ctx.spec, slug);
-  const where = [`${ident('id', ctx.engine)} = ?`];
-  const bindings: unknown[] = [id];
+  const raw = options.cache
+    ? await loadCachedRawDocument(ctx, slug, id, options.includeDeleted === true)
+    : await loadRawDocument(ctx, slug, id, { includeDeleted: options.includeDeleted });
+  if (!raw) return null;
 
-  if (ctx.spec.tenancy.column) {
-    where.push(tenantCondition(ctx, ctx.spec.tenancy.column));
-    if (ctx.tenant !== null) bindings.push(ctx.tenant);
-  }
-
-  if (!options.includeDeleted && table.columns.some((column) => column.name === '_deleted_at')) {
-    where.push(`${ident('_deleted_at', ctx.engine)} is null`);
-  }
-
-  const row = await selectOne(
-    ctx.client,
-    `select * from ${ident(table.name, ctx.engine)} where ${where.join(' and ')}`,
-    bindings,
-  );
-  if (!row) return null;
-
-  const [doc] = await decorateRows(ctx, slug, [row], options);
+  const [doc] = await decorateRows(ctx, slug, [raw.row], options, raw.children);
   return doc ?? null;
 }
 
@@ -602,8 +640,9 @@ async function decorateMany(
   slug: string,
   rows: Row[],
   options: DocumentOptions,
+  preloadedChildren?: Map<string, Map<string, Row[]>>,
 ): Promise<Record<string, unknown>[]> {
-  return decorateRows(ctx, slug, rows, options);
+  return decorateRows(ctx, slug, rows, options, preloadedChildren);
 }
 
 async function decorateRows(
@@ -611,13 +650,16 @@ async function decorateRows(
   slug: string,
   rows: Row[],
   options: DocumentOptions,
+  preloadedChildren?: Map<string, Map<string, Row[]>>,
 ): Promise<Record<string, unknown>[]> {
   const table = documentTable(ctx.spec, slug);
-  const children = await loadChildTree(
-    ctx,
-    table,
-    rows.map((row) => String(row.id)),
-  );
+  const children =
+    preloadedChildren ??
+    (await loadChildTree(
+      ctx,
+      table,
+      rows.map((row) => String(row.id)),
+    ));
 
   const docs = rows.map((row) => rowToDocument(ctx, table, row, children, options));
 
@@ -987,6 +1029,33 @@ function getRelationId(doc: Record<string, unknown>, field: string): string | un
 
 /* -------------------------------------------------------------------- write */
 
+async function insertDocumentRows(
+  ctx: RepoContext,
+  table: TableSpec,
+  rows: WriteRows,
+): Promise<string> {
+  const fast = buildInsertStatement(ctx, table, rows);
+  if (fast) {
+    const row = await selectOne(ctx.client, fast.sql, fast.bindings);
+    return String(row?.id ?? rows.root.id);
+  }
+  return insertRows(ctx, rows);
+}
+
+async function replaceDocumentRows(
+  ctx: RepoContext,
+  table: TableSpec,
+  id: string,
+  rows: WriteRows,
+): Promise<void> {
+  const fast = buildUpdateStatement(ctx, table, id, rows);
+  if (fast) {
+    await selectOne(ctx.client, fast.sql, fast.bindings);
+    return;
+  }
+  await replaceRows(ctx, table, id, rows);
+}
+
 async function insertRows(ctx: RepoContext, rows: WriteRows): Promise<string> {
   const rootColumns = Object.keys(rows.root).filter((key) => rows.root[key] !== undefined);
   const rootValues = rootColumns.map((key) => rows.root[key]);
@@ -1171,45 +1240,43 @@ export async function validate(
   return result.data;
 }
 
-async function assertUnique(
-  ctx: RepoContext,
-  table: TableSpec,
-  data: Record<string, unknown>,
-  ignoreId: string | undefined,
-): Promise<void> {
+/**
+ * Turns a unique-index violation into the same `CmsConflictError` the old pre-write check threw,
+ * so writes do not need an extra SELECT before every insert/update.
+ */
+function mapUniqueViolation(table: TableSpec, error: unknown): unknown {
+  const err = error as {
+    code?: unknown;
+    errno?: unknown;
+    constraint?: unknown;
+    message?: unknown;
+    sqlMessage?: unknown;
+  };
+  const code = String(err?.code ?? '');
+  const errno = Number(err?.errno ?? 0);
+  const message = String(err?.sqlMessage ?? err?.message ?? '');
+  const unique =
+    code === '23505' ||
+    code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+    code === 'ER_DUP_ENTRY' ||
+    errno === 1062 ||
+    /UNIQUE constraint failed/i.test(message);
+  if (!unique) return error;
+
+  const constraint = typeof err?.constraint === 'string' ? err.constraint : '';
   for (const column of table.columns) {
-    if (!column.unique || !column.path) continue;
-    if (column.name.startsWith('_')) continue;
-
-    const value = column.locale
-      ? (getPath(data, column.path) as Record<string, unknown> | undefined)?.[column.locale]
-      : getPath(data, column.path);
-
-    if (value === undefined || value === null || value === '') continue;
-
-    const conditions = [`${ident(column.name, ctx.engine)} = ?`];
-    const bindings: unknown[] = [toUniqueValue(value)];
-
-    if (ignoreId !== undefined) {
-      conditions.push(`${ident('id', ctx.engine)} <> ?`);
-      bindings.push(ignoreId);
-    }
-
-    if (ctx.spec.tenancy.column) {
-      conditions.push(tenantCondition(ctx, ctx.spec.tenancy.column));
-      if (ctx.tenant !== null) bindings.push(ctx.tenant);
-    }
-
-    const existing = await selectOne(
-      ctx.client,
-      `select ${ident('id', ctx.engine)} as id from ${ident(table.name, ctx.engine)} where ${conditions.join(' and ')} limit 1`,
-      bindings,
-    );
-
-    if (existing) {
-      throw new CmsConflictError(`"${column.path}" must be unique`);
+    if (!column.unique || !column.path || column.name.startsWith('_')) continue;
+    const index = indexName(table.name, column.name, 'uniq');
+    if (
+      constraint === index ||
+      message.includes(index) ||
+      message.includes(`${table.name}.${column.name}`) ||
+      message.includes(`(${column.name})`)
+    ) {
+      return new CmsConflictError(`"${column.path}" must be unique`);
     }
   }
+  return new CmsConflictError('a unique field already has that value');
 }
 
 /* -------------------------------------------------------------------- where */
@@ -1877,10 +1944,6 @@ function isOperatorObject(value: unknown): value is Record<string, unknown> {
     !Array.isArray(value) &&
     Object.keys(value).some((key) => OPERATOR_NAMES.has(key))
   );
-}
-
-function toUniqueValue(value: unknown): unknown {
-  return value instanceof Date ? value.toISOString() : value;
 }
 
 function emptyResult(query: FindQuery): FindResult {

@@ -222,6 +222,123 @@ function suite(engine: Engine, clientName: string, envVar: string) {
       });
     });
 
+    describe('2.x fast paths', () => {
+      const fastConfig = defineConfig({
+        db: { id: 'uuid', tablePrefix: 'cms_fast_' },
+        localization: { locales: ['pt-BR', 'en'], defaultLocale: 'pt-BR' },
+        versions: { drafts: true },
+        collections: [
+          collection('posts', {
+            fields: [
+              fields.text('title', { required: true }),
+              fields.slug('slug', { from: 'title', unique: true }),
+              fields.richText('body', { localized: true }),
+              fields.array('tags', { fields: [fields.text('label')] }),
+              fields.blocks('layout', {
+                blocks: [{ slug: 'hero', fields: [fields.text('heading', { required: true })] }],
+              }),
+            ],
+          }),
+        ],
+      });
+
+      let fast: any;
+      let posts: any;
+
+      beforeAll(async () => {
+        await dropCmsTables(client, 'cms_fast_');
+        const spec = compileSchema(fastConfig, { engine });
+        await syncCmsSchema(client, spec, { engine, skipState: true });
+        fast = createCms({ config: fastConfig, client, engine, user: { id: 'u1' } });
+        posts = fast.collection('posts');
+      });
+
+      afterAll(async () => {
+        await dropCmsTables(client, 'cms_fast_').catch(() => undefined);
+      });
+
+      async function countQueries(run: () => Promise<unknown>): Promise<number> {
+        let count = 0;
+        const onQuery = () => {
+          count += 1;
+        };
+        (client as unknown as Knex).on('query', onQuery);
+        try {
+          await run();
+          return count;
+        } finally {
+          (client as unknown as Knex).removeListener('query', onQuery);
+        }
+      }
+
+      test('arrays and blocks round-trip through create, update and delete', async () => {
+        const created = await posts.create({
+          title: 'Round trip',
+          tags: [{ label: 'one' }, { label: 'two' }],
+          layout: [{ type: 'hero', heading: 'First' }],
+        });
+        const loaded = await posts.findByID(created.id);
+        expect(loaded.tags.map((tag: { label: string }) => tag.label)).toEqual(['one', 'two']);
+        expect(loaded.layout[0].heading).toBe('First');
+
+        await posts.update(created.id, {
+          tags: [{ label: 'three' }],
+          layout: [{ type: 'hero', heading: 'Second' }],
+        });
+        const updated = await posts.findByID(created.id);
+        expect(updated.tags.map((tag: { label: string }) => tag.label)).toEqual(['three']);
+        expect(updated.layout.map((block: { heading: string }) => block.heading)).toEqual([
+          'Second',
+        ]);
+
+        await posts.delete(created.id);
+        expect(await posts.findByID(created.id, { draft: true })).toBeNull();
+      });
+
+      test('a unique violation becomes the same conflict error as before', async () => {
+        await posts.create({ title: 'Unique title' });
+        await expect(posts.create({ title: 'Unique title' })).rejects.toMatchObject({
+          message: '"slug" must be unique',
+        });
+      });
+
+      test('reads are cached and writes invalidate the cache', async () => {
+        const created = await posts.create({ title: 'Cached', tags: [{ label: 'a' }] });
+        const cold = await countQueries(() => posts.findByID(created.id));
+        const warm = await countQueries(() => posts.findByID(created.id));
+        expect(warm).toBe(0);
+        expect(cold).toBeGreaterThan(0);
+
+        await posts.update(created.id, { title: 'Fresh' });
+        expect((await posts.findByID(created.id)).title).toBe('Fresh');
+        expect(await countQueries(() => posts.findByID(created.id))).toBe(0);
+      });
+
+      test('postgres statement budgets', async () => {
+        if (engine !== 'pg') return;
+        const created = await countQueries(() =>
+          posts.create({ title: 'Budget', tags: [{ label: 'x' }] }),
+        );
+        expect(created).toBeLessThanOrEqual(5);
+        const doc = await posts.find({ limit: 1 });
+        const id = doc.docs[0].id;
+        // Warm the cache, then measure a cold read with a fresh id.
+        await posts.findByID(id);
+        const fresh = await posts.create({ title: 'Cold read', tags: [{ label: 'y' }] });
+        const coldRead = await countQueries(() => posts.findByID(fresh.id));
+        expect(coldRead).toBeLessThanOrEqual(1);
+        expect(await countQueries(() => posts.findByID(fresh.id))).toBe(0);
+        const update = await countQueries(() => posts.update(fresh.id, { title: 'Budget 2' }));
+        expect(update).toBeLessThanOrEqual(6);
+        const find = await countQueries(() => posts.find({ limit: 10 }));
+        expect(find).toBeLessThanOrEqual(1);
+        const draft = await countQueries(() =>
+          posts.find({ limit: 10, draft: true }, { overrideAccess: true }),
+        );
+        expect(draft).toBeLessThanOrEqual(2);
+      });
+    });
+
     test('child tables survive a round-trip', async () => {
       const spec = compileSchema(baseConfig, { engine });
       // A previous test added a column; this sync brings the database back to the base shape.

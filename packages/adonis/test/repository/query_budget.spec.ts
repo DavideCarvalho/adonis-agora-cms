@@ -60,8 +60,9 @@ describe('query budget', () => {
     const created = await articles.create(data(99));
     const id = String(created.id);
 
-    expect(await countQueries(() => articles.update(id, data(100)))).toBeLessThanOrEqual(16);
+    expect(await countQueries(() => articles.update(id, data(100)))).toBeLessThanOrEqual(14);
     expect(await countQueries(() => articles.findByID(id))).toBeLessThanOrEqual(3);
+    expect(await countQueries(() => articles.findByID(id))).toBe(0);
     expect(await countQueries(() => articles.find({ limit: 10 }))).toBeLessThanOrEqual(3);
 
     const draft = await articles.create(data(101));

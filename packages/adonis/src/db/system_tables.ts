@@ -30,7 +30,6 @@ export function versionsTable(spec: SystemTableContext): TableSpec {
     column('snapshot', 'json'),
     column('created_by', 'string', { length: 64, nullable: true }),
     column('created_at', 'timestamp', { default: { kind: 'now' } }),
-    column('is_latest', 'boolean', { default: { kind: 'value', value: false } }),
   ];
 
   if (spec.tenancy.column) {
@@ -52,10 +51,6 @@ export function versionsTable(spec: SystemTableContext): TableSpec {
       {
         name: `${spec.tablePrefix}versions_lookup_idx`,
         columns: ['collection', 'document_id', 'version'],
-      },
-      {
-        name: `${spec.tablePrefix}versions_latest_idx`,
-        columns: ['collection', 'document_id', 'is_latest'],
       },
     ],
   };

@@ -17,7 +17,8 @@ export class CmsDeliverWebhook extends BaseWorkflow {
 
 /**
  * Applies due scheduled changes from `durable:work`, so one process runs them however many web
- * instances there are. Pair it with `schedulerInterval: false`.
+ * instances there are. The web scheduler is off by default in 2.x, so this is the default way to
+ * run schedules; leave `schedulerInterval` unset (or `false`).
  */
 export class CmsRunDueSchedules extends BaseWorkflow {
   static override workflow = { name: 'cms.run-due-schedules', version: '1' };
