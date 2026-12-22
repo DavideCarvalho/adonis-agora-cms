@@ -185,3 +185,47 @@ describe('diffSnapshots', () => {
     });
   });
 });
+
+describe('draft overlay on lists', () => {
+  test('overlays pending edits for every published document in the page', async () => {
+    const { cms } = await setup();
+    const posts = cms.collection('posts');
+
+    const first = await posts.create({ title: 'One' });
+    const second = await posts.create({ title: 'Two' });
+    await posts.update(first.id, { title: 'One pending' }, { asDraft: true });
+    await posts.update(second.id, { title: 'Two pending' }, { asDraft: true });
+
+    const result = await posts.find({ draft: true, limit: 10 });
+    const byId = new Map(result.docs.map((doc) => [String(doc.id), doc]));
+    expect(byId.get(String(first.id))).toMatchObject({
+      title: 'One pending',
+      _status: 'published',
+      _hasDraft: true,
+    });
+    expect(byId.get(String(second.id))).toMatchObject({
+      title: 'Two pending',
+      _status: 'published',
+      _hasDraft: true,
+    });
+  });
+});
+
+describe('version listing without is_latest', () => {
+  test('marks only the newest version as latest', async () => {
+    const { cms } = await setup();
+    const posts = cms.collection('posts');
+    const post = await posts.create({ title: 'One' });
+    await posts.update(post.id, { title: 'Two' });
+    await posts.update(post.id, { title: 'Three' });
+
+    const list = await posts.versions(post.id);
+    expect(list.docs.map((version) => [version.version, version.isLatest])).toEqual([
+      [3, true],
+      [2, false],
+      [1, false],
+    ]);
+    expect((await posts.version(post.id, 3))?.isLatest).toBe(true);
+    expect((await posts.version(post.id, 1))?.isLatest).toBe(false);
+  });
+});

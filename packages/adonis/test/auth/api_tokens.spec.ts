@@ -75,3 +75,25 @@ describe('api tokens', () => {
     expect(JSON.stringify(tokens)).not.toContain('token_hash');
   });
 });
+
+describe('api token last_used_at', () => {
+  test('is refreshed at most once per minute', async () => {
+    const cms = await setup();
+    const token = await createApiToken(cms.repoContext(), { name: 'throttled' });
+    const t0 = new Date('2026-01-01T00:00:00.000Z');
+
+    await resolveApiToken(cms.repoContext(), token, t0);
+    let row = await kit.db('cms_api_tokens').where({ name: 'throttled' }).first();
+    expect(new Date(String(row?.last_used_at)).getTime()).toBe(t0.getTime());
+
+    const t1 = new Date(t0.getTime() + 30_000);
+    await resolveApiToken(cms.repoContext(), token, t1);
+    row = await kit.db('cms_api_tokens').where({ name: 'throttled' }).first();
+    expect(new Date(String(row?.last_used_at)).getTime()).toBe(t0.getTime());
+
+    const t2 = new Date(t0.getTime() + 61_000);
+    await resolveApiToken(cms.repoContext(), token, t2);
+    row = await kit.db('cms_api_tokens').where({ name: 'throttled' }).first();
+    expect(new Date(String(row?.last_used_at)).getTime()).toBe(t2.getTime());
+  });
+});

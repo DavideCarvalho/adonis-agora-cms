@@ -76,6 +76,7 @@ export default class CmsProvider {
   }
 
   private scheduler: ReturnType<typeof setInterval> | undefined;
+  private schedulerTickRunning = false;
 
   async boot(): Promise<void> {
     const declared = this.app.config.get('cms') as CmsConfig | undefined;
@@ -330,16 +331,28 @@ export default class CmsProvider {
     });
   }
 
-  /** Only the web process polls: ace commands must be able to exit. */
+  /**
+   * Off unless configured: the web process does not poll the schedule table by default. Run
+   * `CmsRunDueSchedules` with durable, or set `schedulerInterval` to poll from every web process.
+   * Only the web process polls: ace commands must be able to exit.
+   */
   private startScheduler(config: CmsConfig, cms: ReturnType<typeof createCms>): void {
-    if (config.schedulerInterval === false || this.app.getEnvironment() !== 'web') return;
+    if (config.schedulerInterval === undefined || config.schedulerInterval === false) return;
+    if (this.app.getEnvironment() !== 'web') return;
 
     const tick = () => {
-      cms.runDueSchedules().catch((error: unknown) => {
-        console.error('[cms] scheduler tick failed', error);
-      });
+      if (this.schedulerTickRunning) return;
+      this.schedulerTickRunning = true;
+      cms
+        .runDueSchedules()
+        .catch((error: unknown) => {
+          console.error('[cms] scheduler tick failed', error);
+        })
+        .finally(() => {
+          this.schedulerTickRunning = false;
+        });
     };
-    this.scheduler = setInterval(tick, config.schedulerInterval ?? 30_000);
+    this.scheduler = setInterval(tick, config.schedulerInterval);
     this.scheduler.unref?.();
   }
 

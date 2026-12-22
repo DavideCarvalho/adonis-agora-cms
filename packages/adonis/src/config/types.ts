@@ -634,8 +634,17 @@ export type CmsConfigInput = {
   listeners?: readonly CmsWriteListener[];
   /** Called after every committed write. See `listenWebhooks`. */
   webhooks?: readonly WebhookConfig[];
-  /** How often the web process applies due scheduled changes, in ms. Default 30s; `false` is off. */
+  /**
+   * How often the web process applies due scheduled changes, in ms. Off by default; set a number
+   * to poll from every web process, or run `CmsRunDueSchedules` with durable instead.
+   */
   schedulerInterval?: number | false;
+  /**
+   * Short-lived per-connection read cache for `findByID`. On by default (5 s, 1000 documents);
+   * `false` turns it off. Writes in the same process invalidate it; other processes may read a
+   * cached document for up to `ttlMs`.
+   */
+  cache?: false | CacheConfig;
   integrations?: IntegrationsConfig;
   tenancy?: TenancyConfig;
   /** Custom field types, registered by `defineField`. */
@@ -646,6 +655,26 @@ export type CmsConfigInput = {
    */
   uploads?: UploadsConfig;
 };
+
+export type CacheConfig = {
+  ttlMs?: number;
+  maxEntries?: number;
+};
+
+export type ResolvedCache = {
+  enabled: boolean;
+  ttlMs: number;
+  maxEntries: number;
+};
+
+export function resolveCache(config: CmsConfig): ResolvedCache {
+  if (config.cache === false) return { enabled: false, ttlMs: 0, maxEntries: 0 };
+  return {
+    enabled: true,
+    ttlMs: config.cache?.ttlMs ?? 5000,
+    maxEntries: config.cache?.maxEntries ?? 1000,
+  };
+}
 
 export type CmsConfig = CmsConfigInput;
 

@@ -7,7 +7,8 @@ import type { CmsEventBus } from '../integrations/durable.js';
 import type { MediaAdapter } from '../integrations/media.js';
 import type { CmsObservation } from '../integrations/telescope.js';
 import type { ColumnSpec, Engine, SchemaSpec, TableSpec } from '../schema/types.js';
-import { ident, placeholders, selectRows, sqlTimestamp } from './sql.js';
+import { buildChildColumns, extractChildren, supportsJsonChildren } from './fast_path.js';
+import { ident, placeholders, selectOne, selectRows, sqlTimestamp } from './sql.js';
 
 export type RepoContext = {
   spec: SchemaSpec;
@@ -69,7 +70,71 @@ export type DocumentOptions = {
    * caller's rules): for a per-document access decision, trimmed by the caller right after.
    */
   keepHiddenFields?: boolean | undefined;
+  /** Read the raw root + child rows through the short-lived per-connection cache. */
+  cache?: boolean | undefined;
 };
+
+export type RawDocument = {
+  row: Row;
+  children: Map<string, Map<string, Row[]>>;
+};
+
+/**
+ * Loads the raw root row and its child tree. On Postgres the whole tree comes back in the root
+ * query as JSON columns; other engines run one query per child table.
+ */
+export async function loadRawDocument(
+  ctx: RepoContext,
+  slug: string,
+  id: string,
+  options: { includeDeleted?: boolean | undefined } = {},
+): Promise<RawDocument | null> {
+  const table = documentTable(ctx.spec, slug);
+  const where = [`${ident('id', ctx.engine)} = ?`];
+  const bindings: unknown[] = [id];
+
+  if (ctx.spec.tenancy.column) {
+    const column = ident(ctx.spec.tenancy.column, ctx.engine);
+    if (ctx.tenant === null) where.push(`${column} is null`);
+    else {
+      where.push(`${column} = ?`);
+      bindings.push(ctx.tenant);
+    }
+  }
+
+  if (!options.includeDeleted && table.columns.some((column) => column.name === '_deleted_at')) {
+    where.push(`${ident('_deleted_at', ctx.engine)} is null`);
+  }
+
+  if (supportsJsonChildren(ctx)) {
+    const root = ident('__cms_root', ctx.engine);
+    const { columns, bindings: childBindings } = buildChildColumns(
+      ctx,
+      table,
+      `${root}.${ident('id', ctx.engine)}`,
+    );
+    const extra = columns
+      .map((column) => `, ${column.sql} as ${ident(column.alias, ctx.engine)}`)
+      .join('');
+    const row = await selectOne(
+      ctx.client,
+      `select ${root}.*${extra} from ${ident(table.name, ctx.engine)} as ${root} where ${where.join(' and ')}`,
+      [...childBindings, ...bindings],
+    );
+    if (!row) return null;
+    const children = extractChildren(columns, [row]);
+    return { row, children };
+  }
+
+  const row = await selectOne(
+    ctx.client,
+    `select * from ${ident(table.name, ctx.engine)} where ${where.join(' and ')}`,
+    bindings,
+  );
+  if (!row) return null;
+  const children = await loadChildTree(ctx, table, [String(row.id)]);
+  return { row, children };
+}
 
 export type RelationReadOptions = {
   overrideAccess?: boolean | undefined;

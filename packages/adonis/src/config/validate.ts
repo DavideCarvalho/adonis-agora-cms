@@ -174,6 +174,21 @@ export function validateConfig(config: CmsConfig): CmsConfigError[] {
     }
   }
 
+  if (config.cache) {
+    if (
+      config.cache.ttlMs !== undefined &&
+      (!Number.isFinite(config.cache.ttlMs) || config.cache.ttlMs <= 0)
+    ) {
+      errors.push(new CmsConfigError('cache.ttlMs', 'expected a positive number of milliseconds'));
+    }
+    if (
+      config.cache.maxEntries !== undefined &&
+      (!Number.isInteger(config.cache.maxEntries) || config.cache.maxEntries < 1)
+    ) {
+      errors.push(new CmsConfigError('cache.maxEntries', 'expected a positive integer'));
+    }
+  }
+
   // Renames are validated regardless of the schema mode: they are a diff input.
   for (const [from, to] of Object.entries(db.renames)) {
     if (!from.includes('.') || !to) {

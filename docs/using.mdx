@@ -299,7 +299,7 @@ export { CmsDeliverWebhook, CmsRunDueSchedules } from '@adonis-agora/cms/durable
 integrations: {
   jobs: jobs.durable(),
 },
-schedulerInterval: false, // `CmsRunDueSchedules` ticks from `durable:work` instead
+// The web timer is off by default; `CmsRunDueSchedules` ticks from `durable:work` instead.
 ```
 
 The worker finds these through durable's discovery: register `@adonis-agora/durable/hooks/workflows` as an
@@ -309,8 +309,9 @@ The worker finds these through durable's discovery: register `@adonis-agora/dura
 
 - The payload holds the hook's position in `webhooks`, never its secret.
 - If the job cannot be enqueued, the webhook is delivered in process, so the event is not lost.
-- Scheduled changes need something calling `cms.runDueSchedules()`: the built-in timer
-  (`schedulerInterval`), `CmsRunDueSchedules`, or your own cron. With none of them, nothing publishes.
+- Scheduled changes need something calling `cms.runDueSchedules()`: set `schedulerInterval` (ms)
+  to run the built-in timer, or use `CmsRunDueSchedules` / your own cron. The timer is off by
+  default, so with none of them nothing publishes.
 - For anything else that reacts to a write, use `cms.events.on(listener)`, or
   `durableBridge({ dispatch }).listen(cms.events)` to turn each write into a job.
 

@@ -42,9 +42,9 @@ command. The REST routes, the dev tools and the CLI pick the tenant's connection
 
 ## Several instances
 
-Scheduled publishing runs on a timer in each web process. It is safe to leave, but with more than one
-instance prefer a single runner: set `schedulerInterval: false` and either schedule `cms.runDueSchedules()` or
-use `CmsRunDueSchedules` with `@adonis-agora/durable`.
+Scheduled publishing is off by default. Pick one runner: set `schedulerInterval` (ms) to run the
+timer in every web process, or leave it unset and schedule `cms.runDueSchedules()` or use
+`CmsRunDueSchedules` with `@adonis-agora/durable`.
 
 ### Login throttling with `auth.builtin`
 
