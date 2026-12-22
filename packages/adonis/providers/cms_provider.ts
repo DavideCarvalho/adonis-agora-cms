@@ -76,6 +76,7 @@ export default class CmsProvider {
   }
 
   private scheduler: ReturnType<typeof setInterval> | undefined;
+  private schedulerTickRunning = false;
 
   async boot(): Promise<void> {
     const declared = this.app.config.get('cms') as CmsConfig | undefined;
@@ -335,9 +336,16 @@ export default class CmsProvider {
     if (config.schedulerInterval === false || this.app.getEnvironment() !== 'web') return;
 
     const tick = () => {
-      cms.runDueSchedules().catch((error: unknown) => {
-        console.error('[cms] scheduler tick failed', error);
-      });
+      if (this.schedulerTickRunning) return;
+      this.schedulerTickRunning = true;
+      cms
+        .runDueSchedules()
+        .catch((error: unknown) => {
+          console.error('[cms] scheduler tick failed', error);
+        })
+        .finally(() => {
+          this.schedulerTickRunning = false;
+        });
     };
     this.scheduler = setInterval(tick, config.schedulerInterval ?? 30_000);
     this.scheduler.unref?.();
