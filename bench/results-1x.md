@@ -29,28 +29,28 @@ Both roots must be built (`pnpm build`). `bench/cms.mjs` is excluded from the pu
 
 ## SQL statements per operation (deterministic)
 
-| Operation | Baseline | Branch | Delta |
-|---|---:|---:|---:|
-| `update` (2 arrays + localized + drafts) | 22 | 16 | −27.3% |
-| `create` (same collection) | 15 | 11 | −26.7% |
-| `findByID` | 3 | 3 | 0% |
-| `find` (limit 10) | 4 | 3 | −25.0% |
-| `find` draft=true (limit 10, all 10 pending) | 14 | 4 | −71.4% |
-| `find` draft=true (limit 1) | 5 | 4 | −20.0% |
-| `findByID` with 1 upload field + 2 conversions | 5 | 2 | −60.0% |
-| `resolveApiToken` first use | 2 | 2 | 0% |
-| `resolveApiToken` 20 sequential requests | 40 | 20 | −50.0% |
+| Operation                                      | Baseline | Branch |  Delta |
+| ---------------------------------------------- | -------: | -----: | -----: |
+| `update` (2 arrays + localized + drafts)       |       22 |     16 | −27.3% |
+| `create` (same collection)                     |       15 |     11 | −26.7% |
+| `findByID`                                     |        3 |      3 |     0% |
+| `find` (limit 10)                              |        4 |      3 | −25.0% |
+| `find` draft=true (limit 10, all 10 pending)   |       14 |      4 | −71.4% |
+| `find` draft=true (limit 1)                    |        5 |      4 | −20.0% |
+| `findByID` with 1 upload field + 2 conversions |        5 |      2 | −60.0% |
+| `resolveApiToken` first use                    |        2 |      2 |     0% |
+| `resolveApiToken` 20 sequential requests       |       40 |     20 | −50.0% |
 
 ## Wall clock, median [min–max] ms/op (interleaved, 7 rounds)
 
-| Operation | Baseline | Branch | Delta |
-|---|---:|---:|---:|
-| `update` | 12.354 [9.960–17.989] | 7.995 [7.013–10.480] | −35.3% |
-| `findByID` | 0.744 [0.482–1.158] | 0.825 [0.421–1.087] | +11.0% (noise; identical SQL) |
-| `find` limit 10 | 1.192 [0.895–1.534] | 1.111 [0.778–1.524] | −6.8% |
-| `find` draft=true limit 10 | 3.802 [2.827–4.093] | 1.558 [1.232–2.111] | −59.0% |
-| `findByID` upload + 2 conversions | 1.417 [0.979–2.473] | 0.926 [0.324–1.505] | −34.7% |
-| `resolveApiToken` | 2.315 [1.704–2.512] | 0.227 [0.161–0.687] | −90.2% |
+| Operation                         |              Baseline |               Branch |                         Delta |
+| --------------------------------- | --------------------: | -------------------: | ----------------------------: |
+| `update`                          | 12.354 [9.960–17.989] | 7.995 [7.013–10.480] |                        −35.3% |
+| `findByID`                        |   0.744 [0.482–1.158] |  0.825 [0.421–1.087] | +11.0% (noise; identical SQL) |
+| `find` limit 10                   |   1.192 [0.895–1.534] |  1.111 [0.778–1.524] |                         −6.8% |
+| `find` draft=true limit 10        |   3.802 [2.827–4.093] |  1.558 [1.232–2.111] |                        −59.0% |
+| `findByID` upload + 2 conversions |   1.417 [0.979–2.473] |  0.926 [0.324–1.505] |                        −34.7% |
+| `resolveApiToken`                 |   2.315 [1.704–2.512] |  0.227 [0.161–0.687] |                        −90.2% |
 
 ## Optimizations
 
