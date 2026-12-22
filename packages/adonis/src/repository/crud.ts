@@ -11,7 +11,7 @@ import {
   CmsValidationError,
 } from '../errors.js';
 import type { TableSpec } from '../schema/types.js';
-import { latestDraftSnapshot, recordVersion } from '../versions/store.js';
+import { latestDraftSnapshot, latestDraftSnapshots, recordVersion } from '../versions/store.js';
 import { constraintToSql, decideAccess, existsSql, resolveEntry } from './access.js';
 import {
   type AccessContext,
@@ -118,6 +118,7 @@ export async function createDocument(
     throw new CmsForbiddenError('a tenant is required to create documents');
   }
 
+  let reusable: Record<string, unknown> | undefined;
   const id = await transaction(ctx.client, ctx.engine, async (trx) => {
     const trxContext: RepoContext = { ...ctx, client: trx };
     const insertedId = await insertRows(trxContext, rows);
@@ -127,14 +128,18 @@ export async function createDocument(
       locale: options.locale,
       trusted: true,
     });
+    const loaded = doc ?? { id: insertedId };
+    // Nothing in a fresh read can differ from this load: no related documents to re-resolve and
+    // no hook that could have written to the row. Keep a copy for the caller's view.
+    if (canReuseLoadedDocument(ctx, slug, options)) reusable = structuredClone(loaded);
     await runHooks(ctx, slug, 'afterChange', payload, {
       operation: 'create',
-      doc: doc ?? { id: insertedId },
+      doc: loaded,
     });
 
     await recordVersion(trxContext, slug, insertedId, {
       status,
-      snapshot: doc ?? { id: insertedId },
+      snapshot: loaded,
       autosave: options.autosave === true,
       locale: options.locale ?? null,
     });
@@ -143,13 +148,15 @@ export async function createDocument(
   });
 
   // The creator sees what they wrote, but related documents keep their own rules.
-  const doc = await readDocumentByID(
-    ctx,
-    slug,
-    id,
-    { ...options, overrideAccess: true },
-    options.overrideAccess,
-  );
+  const doc = reusable
+    ? await finalizeReusedDocument(ctx, slug, reusable, options)
+    : await readDocumentByID(
+        ctx,
+        slug,
+        id,
+        { ...options, overrideAccess: true },
+        options.overrideAccess,
+      );
 
   publishSideEffects(ctx, slug, 'create', id, doc ?? { id }, startedAt, options.silent);
 
@@ -192,19 +199,25 @@ export async function findDocuments(
     query.deleted === true,
     hidden,
   );
-  const totalDocs = await countRows(ctx.client, table.name, where, ctx.engine);
-
   const columns =
     query.select && query.select.length > 0
       ? ['id', ...query.select.map((name) => resolveColumnName(ctx, table, name))]
       : ['*'];
 
   const sort = buildSort(ctx, table, query.sort, hidden);
+  const totalAlias = '__cms_total';
   const rows = await selectRows(
     ctx.client,
-    `select ${columns.map((column) => (column === '*' ? '*' : ident(column, ctx.engine))).join(', ')} from ${ident(table.name, ctx.engine)}${where.sql}${sort} limit ? offset ?`,
+    `select ${columns.map((column) => (column === '*' ? '*' : ident(column, ctx.engine))).join(', ')}, count(*) over() as ${ident(totalAlias, ctx.engine)} from ${ident(table.name, ctx.engine)}${where.sql}${sort} limit ? offset ?`,
     [...where.bindings, limit, (page - 1) * limit],
   );
+  // The window count rides on the page query; an out-of-range page has no row to carry it.
+  const totalDocs =
+    rows.length > 0
+      ? Number(rows[0]?.[totalAlias] ?? 0)
+      : page > 1
+        ? await countRows(ctx.client, table.name, where, ctx.engine)
+        : 0;
 
   const docs = await decorateMany(ctx, slug, rows, {
     depth: query.depth ?? options.depth ?? 1,
@@ -370,6 +383,7 @@ export async function updateDocument(
   const rows = buildWriteRows(ctx, slug, validated, { id, status, isNew: false });
   rows.root.created_at = undefined;
 
+  let reusable: Record<string, unknown> | undefined;
   await transaction(ctx.client, ctx.engine, async (trx) => {
     const trxContext: RepoContext = { ...ctx, client: trx };
     await replaceRows(trxContext, table, id, rows);
@@ -378,29 +392,33 @@ export async function updateDocument(
       locale: options.locale,
       trusted: true,
     });
+    const loaded = doc ?? { id };
+    if (canReuseLoadedDocument(ctx, slug, options)) reusable = structuredClone(loaded);
     if (options.autosave !== true) {
       await runHooks(ctx, slug, 'afterChange', payload, {
         operation: 'update',
-        doc: doc ?? { id },
+        doc: loaded,
         previousData: previous,
       });
     }
 
     await recordVersion(trxContext, slug, id, {
       status: options.autosave === true ? 'draft' : status,
-      snapshot: doc ?? { id },
+      snapshot: loaded,
       autosave: options.autosave === true,
       locale: options.locale ?? null,
     });
   });
 
-  const doc = await readDocumentByID(
-    ctx,
-    slug,
-    id,
-    { ...options, overrideAccess: true },
-    options.overrideAccess,
-  );
+  const doc = reusable
+    ? await finalizeReusedDocument(ctx, slug, reusable, options)
+    : await readDocumentByID(
+        ctx,
+        slug,
+        id,
+        { ...options, overrideAccess: true },
+        options.overrideAccess,
+      );
   publishSideEffects(ctx, slug, 'update', id, doc ?? { id }, startedAt, options.silent);
   return doc ?? { id };
 }
@@ -1056,22 +1074,39 @@ async function deleteDescendants(
   );
 
   for (const child of children) {
+    await deleteChildRows(ctx, child, [id]);
+  }
+}
+
+/** Deletes every row of `table` under `parentIds`, and their descendants first. */
+async function deleteChildRows(
+  ctx: RepoContext,
+  table: TableSpec,
+  parentIds: readonly string[],
+): Promise<void> {
+  if (parentIds.length === 0) return;
+
+  const nested = ctx.spec.tables.filter(
+    (item) => item.kind === 'child' && item.owner === table.name,
+  );
+
+  if (nested.length > 0) {
     const rows = await selectRows(
       ctx.client,
-      `select ${ident('id', ctx.engine)} as id from ${ident(child.name, ctx.engine)} where ${ident('_parent_id', ctx.engine)} = ?`,
-      [id],
+      `select ${ident('id', ctx.engine)} as id from ${ident(table.name, ctx.engine)} where ${ident('_parent_id', ctx.engine)} in (${placeholders(parentIds.length)})`,
+      parentIds,
     );
-
-    for (const row of rows) {
-      await deleteDescendants(ctx, child, String(row.id), _tenantColumn);
+    const ids = rows.map((row) => String(row.id));
+    if (ids.length > 0) {
+      for (const child of nested) await deleteChildRows(ctx, child, ids);
     }
-
-    await exec(
-      ctx.client,
-      `delete from ${ident(child.name, ctx.engine)} where ${ident('_parent_id', ctx.engine)} = ?`,
-      [id],
-    );
   }
+
+  await exec(
+    ctx.client,
+    `delete from ${ident(table.name, ctx.engine)} where ${ident('_parent_id', ctx.engine)} in (${placeholders(parentIds.length)})`,
+    parentIds,
+  );
 }
 
 /* --------------------------------------------------------------- validation */
@@ -1661,10 +1696,18 @@ async function overlayPendingDrafts(
   docs: Record<string, unknown>[],
 ): Promise<void> {
   const hidden = await hiddenFields(ctx, slug);
+  const published = docs.filter((doc) => doc._status === 'published');
+  if (published.length === 0) return;
+  const pendingById = await latestDraftSnapshots(
+    ctx,
+    slug,
+    published.map((doc) => String(doc.id)),
+  );
+  if (pendingById.size === 0) return;
+
   await Promise.all(
-    docs.map(async (doc) => {
-      if (doc._status !== 'published') return;
-      const pending = await latestDraftSnapshot(ctx, slug, String(doc.id));
+    published.map(async (doc) => {
+      const pending = pendingById.get(String(doc.id));
       if (!pending) return;
       const { id, createdAt, updatedAt } = doc;
       for (const key of Object.keys(pending)) {
@@ -1675,6 +1718,49 @@ async function overlayPendingDrafts(
       await stripHiddenFields(ctx, slug, doc, { hidden, relations: { drafts: true } });
     }),
   );
+}
+
+/** Whether a trusted load inside the write transaction can also serve as the caller's read. */
+function canReuseLoadedDocument(
+  ctx: RepoContext,
+  slug: string,
+  options: OperationOptions,
+): boolean {
+  if ((options.depth ?? 1) === 0) return true;
+  const collection = (ctx.config.collections ?? []).find((item) => item.slug === slug);
+  if ((collection?.hooks?.afterChange?.length ?? 0) > 0) return false;
+  return !hasRelationLikeFields(documentFields(ctx.config, slug));
+}
+
+/** Applies the read-side trimming a fresh `readDocumentByID` would apply to a loaded document. */
+async function finalizeReusedDocument(
+  ctx: RepoContext,
+  slug: string,
+  doc: Record<string, unknown>,
+  options: OperationOptions,
+): Promise<Record<string, unknown>> {
+  for (const name of await hiddenFields(ctx, slug)) delete doc[name];
+  const versions = versionsFor(ctx.config, slug);
+  if (versions.drafts && options.draft === true) await overlayPendingDrafts(ctx, slug, [doc]);
+  return doc;
+}
+
+function hasRelationLikeFields(fields: readonly FieldConfig[]): boolean {
+  for (const field of fields) {
+    if (field.type === 'relation' || field.type === 'upload' || field.type === 'join') return true;
+    if (field.type === 'tabs') {
+      if (field.tabs.some((tab) => hasRelationLikeFields(tab.fields))) return true;
+      continue;
+    }
+    if (field.type === 'blocks') {
+      if (field.blocks.some((block) => hasRelationLikeFields(block.fields))) return true;
+      continue;
+    }
+    if ('fields' in field && Array.isArray(field.fields)) {
+      if (hasRelationLikeFields(field.fields)) return true;
+    }
+  }
+  return false;
 }
 
 /* -------------------------------------------------------------------- hooks */

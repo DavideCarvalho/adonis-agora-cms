@@ -46,9 +46,9 @@ export async function recordVersion(
   options: RecordVersionOptions,
 ): Promise<number> {
   const table = `${ctx.spec.tablePrefix}versions`;
-  const next = (await maxVersion(ctx, slug, documentId)) + 1;
   const now = sqlTimestamp(new Date(), ctx.engine);
   const userId = userIdentifier(ctx.user);
+  const snapshot = JSON.stringify({ doc: options.snapshot, schemaHash: ctx.spec.hash });
 
   await exec(
     ctx.client,
@@ -72,10 +72,9 @@ export async function recordVersion(
     slug,
     documentId,
     options.locale ?? null,
-    next,
     options.status,
     bool(ctx.engine, options.autosave === true),
-    JSON.stringify({ doc: options.snapshot, schemaHash: ctx.spec.hash }),
+    snapshot,
     userId,
     now,
     bool(ctx.engine, true),
@@ -86,10 +85,44 @@ export async function recordVersion(
     values.push(ctx.tenant);
   }
 
+  // Postgres and SQLite can compute the next version inside the insert and return it in the same
+  // round-trip. MySQL keeps the two-step path (its RETURNING is unavailable).
+  if (ctx.engine !== 'mysql') {
+    const tenantColumn = ctx.spec.tenancy.column ? ', ?' : '';
+    const tenantFilter = ctx.spec.tenancy.column ? ` and ${tenantFragment(ctx)}` : '';
+    const row = await selectOne(
+      ctx.client,
+      `insert into ${ident(table, ctx.engine)} (${columns.map((name) => ident(name, ctx.engine)).join(', ')}) select ?, ?, ?, coalesce(max(${ident('version', ctx.engine)}), 0) + 1, ?, ?, ?, ?, ?, ?${tenantColumn} from ${ident(table, ctx.engine)} where ${ident('collection', ctx.engine)} = ? and ${ident('document_id', ctx.engine)} = ?${tenantFilter} returning ${ident('version', ctx.engine)} as version`,
+      [
+        ...values,
+        slug,
+        documentId,
+        ...(ctx.tenant !== null && ctx.spec.tenancy.column ? [ctx.tenant] : []),
+      ],
+    );
+    await pruneVersions(ctx, slug, documentId);
+    return Number(row?.version ?? 0);
+  }
+
+  const next = (await maxVersion(ctx, slug, documentId)) + 1;
+  const mysqlValues: unknown[] = [
+    slug,
+    documentId,
+    options.locale ?? null,
+    next,
+    options.status,
+    bool(ctx.engine, options.autosave === true),
+    snapshot,
+    userId,
+    now,
+    bool(ctx.engine, true),
+  ];
+  if (ctx.spec.tenancy.column) mysqlValues.push(ctx.tenant);
+
   await exec(
     ctx.client,
     `insert into ${ident(table, ctx.engine)} (${columns.map((name) => ident(name, ctx.engine)).join(', ')}) values (${placeholders(columns.length)})`,
-    values,
+    mysqlValues,
   );
 
   await pruneVersions(ctx, slug, documentId);
@@ -200,6 +233,43 @@ export async function latestDraftSnapshot(
 
   const parsed = typeof row.snapshot === 'string' ? JSON.parse(row.snapshot) : row.snapshot;
   return (parsed as { doc?: Record<string, unknown> } | null)?.doc ?? null;
+}
+
+/** Pending edits for many documents in one query: `documentId -> latest draft snapshot`. */
+export async function latestDraftSnapshots(
+  ctx: RepoContext,
+  slug: string,
+  documentIds: readonly string[],
+): Promise<Map<string, Record<string, unknown>>> {
+  const result = new Map<string, Record<string, unknown>>();
+  if (documentIds.length === 0) return result;
+
+  const table = `${ctx.spec.tablePrefix}versions`;
+  const conditions = [
+    `${ident('collection', ctx.engine)} = ?`,
+    `${ident('document_id', ctx.engine)} in (${placeholders(documentIds.length)})`,
+    `${ident('is_latest', ctx.engine)} = ?`,
+    `${ident('status', ctx.engine)} = ?`,
+  ];
+  const bindings: unknown[] = [slug, ...documentIds, bool(ctx.engine, true), 'draft'];
+
+  if (ctx.spec.tenancy.column) {
+    conditions.push(tenantFragment(ctx));
+    if (ctx.tenant !== null) bindings.push(ctx.tenant);
+  }
+
+  const rows = await selectRows(
+    ctx.client,
+    `select ${ident('document_id', ctx.engine)}, ${ident('snapshot', ctx.engine)} from ${ident(table, ctx.engine)} where ${conditions.join(' and ')}`,
+    bindings,
+  );
+
+  for (const row of rows) {
+    const parsed = typeof row.snapshot === 'string' ? JSON.parse(row.snapshot) : row.snapshot;
+    const doc = (parsed as { doc?: Record<string, unknown> } | null)?.doc;
+    if (doc) result.set(String(row.document_id), doc);
+  }
+  return result;
 }
 
 export async function latestPublished(
