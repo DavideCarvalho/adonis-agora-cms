@@ -75,6 +75,18 @@ Fields inside arrays and blocks are addressable by their logical path
 (`where['layout.type'] = 'hero'`) and compile to `exists (...)` subqueries — no join leaks a
 document.
 
+## Read cache
+
+`findByID` caches the raw root and child rows per knex client for 5 seconds (up to 1000
+documents), so repeated reads skip SQL. Access rules, hidden fields, draft overlays and relations
+are still applied on every call, and writes in the same process invalidate the collection's
+cache. Other processes may see a stale document for up to `ttlMs`; turn the cache off or tune it
+in the config:
+
+```ts
+cache: false // or { ttlMs: 2000, maxEntries: 500 }
+```
+
 ## Access
 
 Collection-level access runs before anything touches the database:

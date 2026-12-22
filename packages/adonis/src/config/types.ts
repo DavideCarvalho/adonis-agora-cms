@@ -635,8 +635,8 @@ export type CmsConfigInput = {
   /** Called after every committed write. See `listenWebhooks`. */
   webhooks?: readonly WebhookConfig[];
   /**
-   * How often the web process applies due scheduled changes, in ms. Off by default in 2.x; set a
-   * number to poll from every web process, or run `CmsRunDueSchedules` with durable instead.
+   * How often the web process applies due scheduled changes, in ms. Off by default; set a number
+   * to poll from every web process, or run `CmsRunDueSchedules` with durable instead.
    */
   schedulerInterval?: number | false;
   /**
