@@ -252,6 +252,12 @@ instead of failing the first write.
 
 Access functions may be async. A rule that throws fails the operation instead of allowing it.
 
+### An assistant that knows the content
+
+With `@adonis-agora/agent`, [`memorySources.cms()`](/docs/agent/memory/sources#published-content) teaches an
+agent what you publish. You pick the collections and the text of each document. Drafts are never read, and
+what is unpublished or deleted is forgotten.
+
 ### Files with @adonisjs/drive
 
 ```ts
