@@ -78,7 +78,7 @@ function suite(engine: Engine, clientName: string, envVar: string) {
       db = knexFactory({
         client: clientName,
         // Timestamps are stored as UTC; this makes MySQL read them back as UTC too.
-        // mysql2 >= 3.27 asks for `allowPublicKeyRetrieval` to log in without TLS; the server is a local
+        // mysql2 >= 3.26 asks for `allowPublicKeyRetrieval` to log in without TLS; the server is a local
         // throwaway one.
         connection:
           clientName === 'mysql2'
