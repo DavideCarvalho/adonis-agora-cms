@@ -9,7 +9,7 @@
     "url": "git+https://github.com/DavideCarvalho/adonis-agora-cms.git"
   },
   "author": "Davi Carvalho <davi_carvalho96@hotmail.com>",
-  "packageManager": "pnpm@11.24.0",
+  "packageManager": "pnpm@12.31.0",
   "engines": {
     "node": ">=20.6.0"
   },
@@ -30,14 +30,14 @@
     "test:first-run": "bash scripts/test-first-run.sh"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.11",
-    "@changesets/changelog-github": "^1.0.1",
+    "@biomejs/biome": "^2.6.12",
+    "@changesets/changelog-github": "^2.0.1",
     "@changesets/cli": "3.2.0",
-    "@playwright/test": "1.66.0",
-    "@swc/core": "1.16.30",
-    "turbo": "2.11.14",
-    "typescript": "^7.0.2",
-    "unplugin-swc": "1.6.0",
+    "@playwright/test": "1.66.1",
+    "@swc/core": "1.16.32",
+    "turbo": "2.11.18",
+    "typescript": "^7.1.2",
+    "unplugin-swc": "2.0.0",
     "vitest": "^5.1.2"
   }
 }
