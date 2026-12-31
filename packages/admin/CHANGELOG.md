@@ -1,5 +1,13 @@
 # @adonis-agora/cms-admin
 
+## 0.8.2
+
+### Patch Changes
+
+- [#46](https://github.com/DavideCarvalho/adonis-agora-cms/pull/46) [`899421c`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/899421c41e205bcfdd3835c98529a48862f7ec13) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - Update runtime dependencies: `@tanstack/react-query` 5.109, `@base-ui/react` 1.10, Tiptap 3.35.3 and `lucide-react` 1.96.
+- Updated dependencies [[`899421c`](https://github.com/DavideCarvalho/adonis-agora-cms/commit/899421c41e205bcfdd3835c98529a48862f7ec13)]:
+  - @adonis-agora/cms-react@0.6.1
+
 ## 0.8.1
 
 ### Patch Changes
