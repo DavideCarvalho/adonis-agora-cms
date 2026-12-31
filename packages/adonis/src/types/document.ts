@@ -162,11 +162,9 @@ type SystemFields<C> = {
  * the config's type cannot see.
  */
 export type CollectionSlug<C> =
-  | (C extends { collections: readonly { slug: infer S }[] } ? S & string : never)
-  | (string & {});
+  (C extends { collections: readonly { slug: infer S }[] } ? S & string : never) | (string & {});
 export type GlobalSlug<C> =
-  | (C extends { globals: readonly { slug: infer S }[] } ? S & string : never)
-  | (string & {});
+  (C extends { globals: readonly { slug: infer S }[] } ? S & string : never) | (string & {});
 
 export type CmsDocument<C, S extends string> = ObjectOutput<
   FieldsOf<CollectionOf<C, S>>,

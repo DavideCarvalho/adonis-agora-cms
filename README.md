@@ -158,7 +158,6 @@ with copy-paste snippets.
 An AI client can use the same content surface over MCP, through the agora hub at `/mcp/agora`:
 see [`docs/mcp.mdx`](./docs/mcp.mdx).
 
-
 ```ts
 import cms from '@adonis-agora/cms/services/main';
 

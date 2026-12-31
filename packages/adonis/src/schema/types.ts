@@ -25,8 +25,7 @@ export type ColumnType =
   | 'binary';
 
 export type ColumnDefault =
-  | { kind: 'now' }
-  | { kind: 'value'; value: string | number | boolean | null };
+  { kind: 'now' } | { kind: 'value'; value: string | number | boolean | null };
 
 export type ForeignKeyRef = {
   table: string;
